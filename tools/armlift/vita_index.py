@@ -4,7 +4,9 @@ import argparse
 from pathlib import Path
 import re
 import struct
+import subprocess
 import sys
+import tempfile
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -25,6 +27,20 @@ def records(raw, unit_index):
     raise ValueError("No SIS data")
 
 
+def repair_hgr_map(package):
+    repair = Path(__file__).resolve().parents[1] / "repair_hgr.py"
+    out = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(
+            [sys.executable, str(repair), "--sis", str(package), "--write", tmp],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        for p in sorted(Path(tmp).glob("*.hgr")):
+            out[p.name] = p.read_bytes()
+    return out
+
+
 def generate(image, package, root):
     data = image.read_bytes()
     raw = package.read_bytes()
@@ -35,6 +51,7 @@ def generate(image, package, root):
     ctrl = info["controller"]
     unit = ctrl.get("data_index", 0)
     bodies = records(raw, unit)
+    repaired = repair_hgr_map(package)
     # Match sisparse's flat output. When two paths share a basename the last wins.
     files = {}
     for entry in ctrl["files"]:
@@ -46,6 +63,7 @@ def generate(image, package, root):
             continue
         files[name] = entry["file_index"]
     rows = []
+    patches = []
     offset = checksum = 0
     for name, i in sorted(files.items()):
         body = bodies[i]
@@ -61,7 +79,20 @@ def generate(image, package, root):
                 alg = 2  # raw DEFLATE, as in sisparse.decompress
         elif alg != 0:
             raise ValueError(f"Unknown algorithm {alg}")
-        rows.append(f'    {{"{name}", {base+pos+12}u, {len(body)-12}u, {size}u, {offset}u, {alg}}},')
+        patch_start = len(patches)
+        if name in repaired:
+            fixed = repaired[name]
+            if len(fixed) != size:
+                raise ValueError(f"Repaired {name} changed size ({size} -> {len(fixed)})")
+            for off, (a, b) in enumerate(zip(payload, fixed)):
+                if a != b:
+                    patches.append(f"{{{off}u,{a ^ b}u}}")
+            payload = fixed
+        patch_count = len(patches) - patch_start
+        rows.append(
+            f'    {{"{name}", {base+pos+12}u, {len(body)-12}u, {size}u, {offset}u, '
+            f'{alg}, {patch_start}u, {patch_count}u}},'
+        )
         offset += size
         checksum = zlib.crc32(payload, checksum)
 
@@ -83,7 +114,9 @@ def generate(image, package, root):
              f"#define IMAGE_BYTES {len(data)}u", f"#define IMAGE_CRC 0x{zlib.crc32(data):08x}u",
              f"#define CACHE_BYTES {offset}u", f"#define CACHE_CRC 0x{checksum:08x}u",
              f"#define NR_DELTA {delta}u",
-             "static const uint32_t nr_relocs[] = {" + ",".join(relocs) + "};"]
+             "static const uint32_t nr_relocs[] = {" + ",".join(relocs) + "};",
+             "typedef struct { uint32_t offset; uint8_t mask; } HgrPatch;",
+             "static const HgrPatch hgr_patches[] = {" + (",".join(patches) if patches else "{0u,0u}") + "};"]
     for section in ["text", "data"]:
         blob = (root / f"recomp/game/{section}.bin").read_bytes()
         pos = exe.find(blob)

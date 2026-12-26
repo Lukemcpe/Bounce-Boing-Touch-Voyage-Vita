@@ -10,6 +10,7 @@ typedef struct {
     const char *name;
     uint32_t source, packed, size, offset;
     int compression;
+    uint32_t patch_start, patch_count;
 } Record;
 #include "ngage_index.h"
 
@@ -48,7 +49,13 @@ static int unpack(FILE *src, FILE *out, const Record *r) {
         inflateEnd(&zs);
         if (status != Z_STREAM_END || zs.total_out != r->size) goto done;
     } else if (r->packed != r->size) goto done;
-    ok = fwrite(plain ? plain : encoded, 1, r->size, out) == r->size;
+    uint8_t *buf = plain ? plain : encoded;
+    for (uint32_t k = 0; k < r->patch_count; ++k) {
+        const HgrPatch *p = &hgr_patches[r->patch_start + k];
+        if (p->offset >= r->size) goto done;
+        buf[p->offset] ^= p->mask;
+    }
+    ok = fwrite(buf, 1, r->size, out) == r->size;
 done:
     free(plain);
     free(encoded);
