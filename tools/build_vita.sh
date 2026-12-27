@@ -38,6 +38,10 @@ compile_image() {
     local -a pending=()
     mkdir -p "$dir"
     for file in "$src"/code*.c "$src/$entry.c"; do
+        if [[ $file == "$game/code004.c" ]]; then
+            objects+=("$out/fade.o")
+            continue
+        fi
         obj="$dir/$(basename "${file%.c}").o"
         objects+=("$obj")
         if [[ ! -s $obj || $file -nt $obj || $src/recomp.h -nt $obj || $src/functions.h -nt $obj || ${REBUILD:-0} == 1 ]]; then
@@ -55,6 +59,10 @@ compile_image() {
         ' bash "$dir" "${flags[@]}"
     fi
 }
+# Transform a private copy. Desktop and generated sources remain unchanged.
+python3 vita/fade.py "$game/code004.c" "$out/code004.c"
+arm-vita-eabi-gcc -O2 -w "${flags[@]}" -I"$game" -Ivita -c "$out/code004.c" -o "$out/fade.o.tmp"
+mv "$out/fade.o.tmp" "$out/fade.o"
 compile_image "$nr" build/recomp/vita-obj-nr entries-nr
 compile_image "$game" build/recomp/vita-obj entries
 for src in vita/{platform,audio,ngage,ru,fast_math}.c tools/armlift/harness.c; do
@@ -77,12 +85,12 @@ arm-vita-eabi-size "$out/bounce.elf"
 arm-vita-eabi-strip --strip-debug "$out/bounce.elf"
 vita-elf-create "$out/bounce.elf" "$out/bounce.velf"
 vita-make-fself -c "$out/bounce.velf" "$out/eboot.bin"
-vita-mksfoex -s TITLE_ID=LKBB00001 -s APP_VER=00.04 "Bounce Boing Voyage" "$out/param.sfo"
-vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.04.vpk"
+vita-mksfoex -s TITLE_ID=LKBB00001 -s APP_VER=00.06 "Bounce Boing Voyage" "$out/param.sfo"
+vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.06.vpk"
 art=()
 art_dir="${VITA_ART_DIR:-vita/sce_sys}"
 with_art=0
-for file in icon0.png pic0.png livearea/contents/{bg.png,startup.png}; do
+for file in icon0.png pic0.png livearea/contents/{bg0.png,startup.png}; do
     if [[ -s "$art_dir/$file" ]]; then
         art+=(-a "$art_dir/$file=sce_sys/$file")
     fi
@@ -112,19 +120,19 @@ with zipfile.ZipFile(sys.argv[1]) as z:
                 "runtime/game/imports.tsv", "runtime/nrenderer/imports.tsv"}
     area = "sce_sys/livearea/contents/"
     images = {"sce_sys/icon0.png": (128,128), "sce_sys/pic0.png": (960,544),
-              area+"bg.png": (840,500), area+"startup.png": (280,158)}
+              area+"bg0.png": (840,500), area+"startup.png": (280,158)}
     expected.add("licenses/DejaVu-LICENSE.txt")
     expected.update("licenses/FluxGL/"+p for p in ("COPYING", "COPYING.LESSER", "CREDITS.md", "VITARENDER-UNLICENSE.txt"))
     if sys.argv[2] == "1":
         expected.update(images)
         expected.add(area+"template.xml")
         xml = ET.fromstring(z.read(area+"template.xml"))
-        if xml.findtext("livearea-background/image") != "bg.png" or xml.findtext("gate/startup-image") != "startup.png":
+        if xml.findtext("livearea-background/image") != "bg0.png" or xml.findtext("gate/startup-image") != "startup.png":
             raise SystemExit("Broken LiveArea links")
         for path, dims in images.items():
             if struct.unpack(">IIBB", z.read(path)[16:26]) != (*dims, 8, 3):
                 raise SystemExit("Unexpected indexed PNG header: "+path)
-    if b"00.04" not in z.read("sce_sys/param.sfo"):
+    if b"00.06" not in z.read("sce_sys/param.sfo"):
         raise SystemExit("Unexpected version")
     if z.testzip() or {p.filename for p in z.infolist() if not p.is_dir()} != expected:
         raise SystemExit("Unexpected VPK contents")

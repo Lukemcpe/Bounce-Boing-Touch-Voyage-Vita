@@ -1025,8 +1025,25 @@ static void gles_begin_3d_if_needed(Context *ctx, uint32_t fb_addr, uint32_t lw,
         int bg_dirty = (lw != prev_bg_w || lh != prev_bg_h);
         uint32_t i = 0;
 #ifdef __vita__
-        uint32_t nonempty;
-        if (bbv_parallel(fb_addr,npix,NULL,&nonempty) && !nonempty) i=npix;
+        static uint32_t empty_size;
+        static int need_upload;
+        uint32_t result;
+        bbv_bg_target=bg_rgba;
+        bbv_bg_previous=bg_prev16;
+        bbv_bg_clear=clr565;
+        bbv_bg_was_empty=(empty_size==npix);
+        if (bbv_parallel(fb_addr,npix,bg_rgba,&result)) {
+            any_bg=(result & 255u)!=0;
+            bg_dirty |= need_upload || (result>=256u);
+            empty_size=any_bg ? 0 : npix;
+            need_upload=!any_bg && bg_dirty;
+            i=npix;
+        } else {
+            bg_dirty |= need_upload;
+            empty_size=0;
+            need_upload=1;
+        }
+        bbv_bg_target=NULL;
 #endif
         while (i < npix) {
             uint32_t a = fb_addr + i * 2u;

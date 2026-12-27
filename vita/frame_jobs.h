@@ -13,6 +13,14 @@ static BbvJob bbv_jobs[2];
 static unsigned bbv_workers;
 static int bbv_attempted;
 
+/* Published by the render thread before posting jobs. The three slices
+ * do not overlap and GL submission happens only after their completion.
+ * Each slice reports 1 for visible pixels and 256 for a changed texture. */
+static uint32_t *bbv_bg_target;
+static uint16_t *bbv_bg_previous;
+static uint16_t bbv_bg_clear;
+static int bbv_bg_was_empty;
+
 static uint32_t bbv_span(uint32_t addr, uint32_t n, uint32_t *dst) {
     uint32_t dark = 0;
     while (n) {
@@ -20,7 +28,27 @@ static uint32_t bbv_span(uint32_t addr, uint32_t n, uint32_t *dst) {
         uint32_t chunk = (PAGE_SIZE-off)/2u;
         if (chunk > n) chunk = n;
         const uint16_t *src = (const uint16_t *)(read_pages[addr >> PAGE_SHIFT]+off);
-        if (dst) {
+        if (bbv_bg_target && dst) {
+            uint16_t *out=(uint16_t *)(write_pages[addr >> PAGE_SHIFT]+off);
+            uint16_t *prev=bbv_bg_previous+(dst-bbv_bg_target);
+            uint32_t k=bbv_bg_was_empty ? gles_skip_empty(src,chunk) : 0;
+            for (;k<chunk;++k) {
+                uint16_t px=src[k];
+                if (px!=GLES_SENTINEL) out[k]=GLES_SENTINEL;
+                if (px==bbv_bg_clear || px==GLES_SENTINEL) {
+                    if (dst[k]) { dst[k]=0; dark|=256; }
+                    prev[k]=GLES_SENTINEL;
+                } else {
+                    dark|=1;
+                    if (prev[k]!=px || !dst[k]) {
+                        prev[k]=px;
+                        dst[k]=gles_rgb565_to_rgba8888(px,255);
+                        dark|=256;
+                    }
+                }
+            }
+            dst+=chunk;
+        } else if (dst) {
             dark += gles_decode_2d(dst, src, chunk);
             dst += chunk;
         } else if (gles_skip_empty(src, chunk) != chunk) {
@@ -89,7 +117,7 @@ static int bbv_parallel(uint32_t addr,uint32_t n,uint32_t *dst,uint32_t *result)
     if (!bbv_attempted) bbv_init_jobs();
     if (!bbv_workers) return 0;
     for (uint32_t p=addr>>PAGE_SHIFT; p<=((addr+2*n-1)>>PAGE_SHIFT); ++p)
-        if (!read_pages[p] || (!dst && read_pages[p]!=write_pages[p])) return 0;
+        if (!read_pages[p] || ((!dst || bbv_bg_target) && read_pages[p]!=write_pages[p])) return 0;
     uint32_t chunk=(n/(bbv_workers+1))&~31u;
     uint32_t total=0;
     unsigned sent=0;
