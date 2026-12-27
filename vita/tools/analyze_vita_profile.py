@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Summarize exported BBV Wave 0 captures. Python standard library only."""
+import argparse
+import csv
+import math
+from pathlib import Path
+import statistics
+from collections import defaultdict, Counter
+
+PHASES = ("guest_other hle_slow geometry texture upload submit composite fbwalk "
+          "worker_wait audio input asset fade pacing swap overlay").split()
+
+PROBES = ("arm_a6ac0", "arm_a36c0", "arm_29d5c", "arm_9a1fc", "in29_35f44", "in29_82b44", "in29_63e1c", "in29_671f4", "in29_20ea0", "in29_33f7c", "in29_87948", "in29_85044",
+    "lr29_29f28", "lr29_29f3c", "lr29_29f70", "lr29_29f8c", "lr29_29fac", "lr29_29fc8", "lr29_2a0a0", "lr29_2a0e4", "lr29_2a110", "lr29_2a1e4", "lr29_2a20c")
+
+def read_capture(path):
+    frames, hot = [], Counter()
+    section = None
+    header = None
+    for fields in csv.reader(path.read_text(encoding="utf-8").splitlines()):
+        if not fields or fields[0].startswith("#"):
+            continue
+        if fields[0] in ("frame", "pc"):
+            section, header = fields[0], fields
+            continue
+        if header is None or len(fields) != len(header):
+            raise ValueError(f"{path}: invalid row: {fields!r}")
+        r = dict(zip(header, fields))
+        if section == "frame":
+            frames.append({k: v if k in ("scene", "level") else int(v) for k, v in r.items()})
+        else:
+            hot[int(r["pc"], 16)] += int(r["samples"])
+    if not frames:
+        raise ValueError(f"{path}: no frames")
+    for r in frames:
+        # Exclusive scope accounting + previous collection time should cover the interval.
+        if abs(sum(r.get(p+"_us",0) for p in [*PHASES,*PROBES]) + r["telemetry_us"] - r["frame_us"]) > 100:
+            raise ValueError(f"{path}: invalid phase accounting at frame {r['frame']}")
+    return frames, hot
+
+def percentile(x, p):
+    return sorted(x)[max(0, math.ceil(p*len(x))-1)]
+
+def print_group(label, rows):
+    times = [r["frame_us"] for r in rows]
+    avg = statistics.mean(times)
+    worst = sorted(times, reverse=True)[:max(1, math.ceil(len(times)*.01))]
+    print(f"\n{label}: {len(rows)} frames")
+    print(f"  FPS={1e6/avg:.2f}  1% low={1e6/statistics.mean(worst):.2f}  "
+          f"median/P95/P99/max={statistics.median(times)/1000:.2f}/"
+          f"{percentile(times,.95)/1000:.2f}/{percentile(times,.99)/1000:.2f}/{max(times)/1000:.2f} ms")
+    print(f"  >33.33ms: {sum(t>33334 for t in times)}/{len(times)}; "
+          f">16.67ms: {sum(t>16667 for t in times)}/{len(times)}")
+    # SCAN only adjacent frames. The low word wraps during long sessions.
+    pairs = [(b["frame_us"], (b["main_run_clocks_low"]-a["main_run_clocks_low"]) & 0xffffffff)
+             for a,b in zip(rows,rows[1:]) if b["frame"]==a["frame"]+1 and
+             a.get("main_run_valid") and b.get("main_run_valid")]
+    if pairs and sum(t for t,_ in pairs):
+        ratio = sum(d for _,d in pairs)/sum(t for t,_ in pairs)
+        print(f"  Main thread run/wall estimate: {100*ratio:.2f}% over {len(pairs)} intervals")
+    if "zero_calls" in rows[0]:
+        print(f"  D2914 fast calls/frame: {statistics.mean(r['zero_calls'] for r in rows):.1f}")
+        clocks = Counter(tuple(r[k+"_mhz"] for k in ("cpu","gpu","bus","xbar"))
+                         for r in rows if r["cpu_mhz"])
+        for values,n in clocks.items():
+            print(f"  Reported CPU/GPU/bus/Xbar MHz: {values} ({n} samples)")
+    if "gpu_tris" in rows[0]:
+        print(f"  GPU projected tris/frame {statistics.mean(r['gpu_tris'] for r in rows):.1f}, "
+              f"additional GPU lighting tris/frame {statistics.mean(r['lum_tris'] for r in rows):.1f}, "
+              f"native affine calls/frame {statistics.mean(r['affine_calls'] for r in rows):.1f}")
+        print("  pickup.prs cache hits:", sum(r["pickup_hits"] for r in rows))
+    phases = PHASES + [p for p in PROBES if p+"_us" in rows[0]]
+    if "arm_29d5c" in phases:
+        group = [p+"_us" for p in phases if p.startswith(("arm_29d5c","in29_","lr29_"))]
+        def subtotal(r):
+            return sum(r[k] for k in group)
+        print(f"  29D5C grouped timers: {statistics.mean(map(subtotal,rows))/1000:.3f} ms")
+        for low,high in ((0,200),(200,400),(400,600),(600,1<<32)):
+            bucket = [r for r in rows if low <= r["tris"] < high and r["fade_us"] < 1000]
+            if len(bucket)<5:
+                continue
+            ft = [r["frame_us"] for r in bucket]
+            label_range = f"{low}-{high-1}" if high<1000 else "600+"
+            print(f"  {label_range} tris, fade <1 ms, n={len(ft)}: "
+                  f"mean/P95 {statistics.mean(ft)/1000:.2f}/{percentile(ft,.95)/1000:.2f} ms, "
+                  f"29D5C group {statistics.mean(map(subtotal,bucket))/1000:.2f} ms")
+    avg_phases = sorted(((statistics.mean(r[p+"_us"] for r in rows), p) for p in phases), reverse=True)
+    print("  Exclusive wall time (mean / P95 ms):")
+    for mean,p in avg_phases:
+        print(f"    {p:14} {mean/1000:7.3f} / {percentile([r[p+'_us'] for r in rows],.95)/1000:7.3f}")
+    print(f"    {'telemetry':14} {statistics.mean(r['telemetry_us'] for r in rows)/1000:7.3f}")
+    v = [r for r in rows if r["flux_valid"]]
+    if v:
+        print(f"  FluxGL: draw calls={statistics.mean(r['draw_calls'] for r in v):.1f}/frame, "
+              f"shader compiles={sum(r['shader_compiles'] for r in v)}, "
+              f"layout misses={sum(r['layout_misses'] for r in v)}")
+    else:
+        print("  FluxGL stats unavailable (verify FLUX_PROFILER=1)")
+    print(f"  Uploaded {sum(r['upload_bytes'] for r in rows)/1048576:.2f} MiB; "
+          f"worker wait P95={percentile([r['worker_wait_us'] for r in rows],.95)/1000:.3f} ms; "
+          f"audio missing={sum(r['audio_missing_samples'] for r in rows)} samples")
+    print(f"  Guest heap max={max(r['heap_bytes'] for r in rows)/1048576:.2f} MiB; "
+          f"VRAM min free={min(r['vram_free'] for r in rows)/1048576:.2f} MiB")
+    print("  Worst frames:")
+    for r in sorted(rows,key=lambda r:r["frame_us"],reverse=True)[:5]:
+        causes=sorted(phases,key=lambda p:r[p+"_us"],reverse=True)[:3]
+        print(f"    #{r['frame']:3} {r['frame_us']/1000:7.2f} ms  " +
+              ", ".join(f"{p} {r[p+'_us']/1000:.2f}" for p in causes))
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("captures", type=Path, nargs="+")
+    args=parser.parse_args()
+    for path in args.captures:
+        rows, hot=read_capture(path)
+        print(f"\n=== {path} ===")
+        groups=defaultdict(list)
+        for r in rows:
+            groups[(r["level"],r["gameplay"],r["scene"],r["fps_mode"],r["width"],r["height"])].append(r)
+        for k, v in groups.items():
+            name, game, scene, mode,w,h=k
+            print_group(f"{name} {'gameplay' if game else 'other'} scene={scene} mode={mode} {w}x{h}",v)
+        print("\nHot sampled dispatch targets (frequency only, direct calls invisible):")
+        for pc, n in hot.most_common(25): print(f"  0x{pc:08X} {n}")
+if __name__ == "__main__":
+    main()
