@@ -30,6 +30,6 @@ with tempfile.TemporaryDirectory(dir=ROOT/"tmp") as td:
     end = body.index("L_000A3794:", begin)
     (work/"call.inc").write_text(body[begin:end])
     subprocess.run(["cc","-O2","-std=c11","-D__vita__","-ffp-contract=off","-fno-strict-aliasing",
-                    "-Ibuild/recomp/game","-Ivita","-I",work,"vita/tools/test_wave1.c",
+                    "-Ibuild/recomp/game","-Ivita","-I",work,("vita/tools/bench_wave1.c" if "--bench" in sys.argv else "vita/tools/test_wave1.c"),
                     "-lm","-o",work/"test"],check=True)
     subprocess.run([work/"test"],check=True)

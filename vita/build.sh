@@ -85,7 +85,7 @@ compile_image() {
                     queue_private "$file" probe_calls -O3; continue
                 fi ;;
             esac
-            if [[ ${BBV_REUSE:-1} == 1 ]] && grep -qF 'CALL(f_000D30FC);' "$file"; then
+            if [[ ${BBV_REUSE:-0} == 1 ]] && grep -qF 'CALL(f_000D30FC);' "$file"; then
                 queue_private "$file" vertex_reuse -O3
                 continue
             fi

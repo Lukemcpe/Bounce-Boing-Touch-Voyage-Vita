@@ -89,7 +89,7 @@ lookup, then writes view-space XYZ, UV and smooth light directly into the
 existing GL stream. Clipped or split records, flat lighting, the eye texture
 and unsupported modes keep the previous path. No draw order changes.
 
-Direct D30FC calls reuse the transformed vertex when the tag matches.
+With BBV_REUSE=1, direct D30FC calls reuse a transformed vertex on tag hits.
 The generator must emit SYNC_OUT on a hit. Some later calls only publish
 registers modified since the previous call. Omitting the first spill caused
 a reproducible host failure on Score 2 at frame 206. The fix matched the
@@ -99,9 +99,15 @@ do not establish on-device speed or full level completion.
 
 Run `python3 vita/tools/test_wave1.py` after generating portable C to compare
 shader inputs against the general path and check mask, spill and budget handling.
+Use `python3 vita/tools/test_wave1.py --bench` for six alternating host trials
+per lighting mode (1.2 million textured triangles per sample, CPU only).
 The private compilation units are cached separately by profile and direct-import
-mode in build/vita. Use `BBV_REUSE=0 PROFILE=1 bash vita/build.sh` to isolate
-the vertex-call optimization while retaining the same GPU stream.
+mode in build/vita. Vertex reuse is experimental and off by default.
+In four headless host runs the median of per-run thread-time medians
+increased from 1.74 to 1.81 ms on Skybean 3 and from 3.53 to 3.59 ms
+on Score 2. These are x86 host measurements with GL disabled. For an
+on-device comparison use `BBV_REUSE=1 PROFILE=1 bash vita/build.sh`
+and compare against the default Profile build with the same GPU path.
 
 For hardware comparisons, build with `PROFILE=1 bash vita/build.sh`. Start a
 capture with L + R + SELECT and release the buttons. Capture ends after 600
@@ -115,5 +121,5 @@ python3 vita/tools/analyze_vita_profile.py path/to/profile-0001.csv
 ```
 
 Files are written to `ux0:data/bounce/profile-NNNN.csv`. The new
-`vertex_reuses` counter measures direct-call hits. `fast_tris` is the subset
+`vertex_reuses` counter measures direct-call hits and is zero by default. `fast_tris` is the subset
 of `gpu_tris` using the single-pass emitter. Neither measures GPU duration.
