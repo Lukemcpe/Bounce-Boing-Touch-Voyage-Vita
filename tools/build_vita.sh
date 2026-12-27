@@ -50,20 +50,25 @@ compile_image() {
             dir=$1
             file=${!#}
             obj="$dir/$(basename "${file%.c}").o"
-            arm-vita-eabi-gcc -O1 -w "${@:2:$#-2}" -I"$(dirname "$file")" -c "$file" -o "$obj.tmp"
+            arm-vita-eabi-gcc -O3 -w "${@:2:$#-2}" -I"$(dirname "$file")" -c "$file" -o "$obj.tmp"
             mv "$obj.tmp" "$obj"
         ' bash "$dir" "${flags[@]}"
     fi
 }
 compile_image "$nr" build/recomp/vita-obj-nr entries-nr
 compile_image "$game" build/recomp/vita-obj entries
-for src in vita/{platform,audio,ngage,ru}.c tools/armlift/harness.c; do
+for src in vita/{platform,audio,ngage,ru,fast_math}.c tools/armlift/harness.c; do
     obj="$out/$(basename "${src%.c}").o"
     arm-vita-eabi-gcc -O2 -DNGA_RU "${flags[@]}" -Ivita -Ivita/include -I"$FLUXGL/source" \
         -I"$out" -I"$game" -c "$src" -o "$obj"
     objects+=("$obj")
 done
-arm-vita-eabi-gcc -Wl,-q,-T,vita/segments.ld "${flags[@]}" "${objects[@]}" \
+# Only accelerate direct calls. Resumes still use the generated functions.
+wrap=()
+for fn in 0007795C 000BE154 000D30FC 000CC4DC 000CC4F4 000CC4EC 000CC4FC 000CC50C; do
+    wrap+=("-Wl,--wrap=f_$fn")
+done
+arm-vita-eabi-gcc "${wrap[@]}" -Wl,-q,-T,vita/segments.ld "${flags[@]}" "${objects[@]}" \
     -Wl,--start-group "$FLUXGL/libvitaGL.a" -lz -lstdc++ -lc -lm -lmathneon -lvitashark \
     -lSceShaccCgExt -ltaihen_stub -lSceShaccCg_stub -lSceKernelDmacMgr_stub \
     -lSceGxm_stub -lSceCommonDialog_stub -lSceAppMgr_stub -lSceDisplay_stub \
@@ -72,8 +77,8 @@ arm-vita-eabi-size "$out/bounce.elf"
 arm-vita-eabi-strip --strip-debug "$out/bounce.elf"
 vita-elf-create "$out/bounce.elf" "$out/bounce.velf"
 vita-make-fself -c "$out/bounce.velf" "$out/eboot.bin"
-vita-mksfoex -s TITLE_ID=LKBB00001 -s APP_VER=00.03 "Bounce Boing Voyage" "$out/param.sfo"
-vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.03-RU-VRAM.vpk"
+vita-mksfoex -s TITLE_ID=LKBB00001 -s APP_VER=00.04 "Bounce Boing Voyage" "$out/param.sfo"
+vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.04.vpk"
 art=()
 art_dir="${VITA_ART_DIR:-vita/sce_sys}"
 with_art=0
@@ -89,7 +94,7 @@ elif (( ${#art[@]} != 0 )); then
     echo "Incomplete Vita artwork in $art_dir (see docs/vita.md)" >&2
     exit 1
 else
-    echo "No local artwork. Building with the system LiveArea."
+    echo "Missing LiveArea artwork in $art_dir" >&2; exit 1
 fi
 art+=(-a "vita/ru/DejaVu-LICENSE.txt=licenses/DejaVu-LICENSE.txt")
 for file in COPYING COPYING.LESSER CREDITS.md VITARENDER-UNLICENSE.txt; do
@@ -119,7 +124,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
         for path, dims in images.items():
             if struct.unpack(">IIBB", z.read(path)[16:26]) != (*dims, 8, 3):
                 raise SystemExit("Unexpected indexed PNG header: "+path)
-    if b"00.03" not in z.read("sce_sys/param.sfo"):
+    if b"00.04" not in z.read("sce_sys/param.sfo"):
         raise SystemExit("Unexpected version")
     if z.testzip() or {p.filename for p in z.infolist() if not p.is_dir()} != expected:
         raise SystemExit("Unexpected VPK contents")

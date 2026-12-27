@@ -1,6 +1,7 @@
 #include "ngage.h"
 #ifdef NGA_RU
 #include "ru.h"
+extern int nga_lang_ru;
 #endif
 #include <stdlib.h>
 #include <string.h>
@@ -105,7 +106,7 @@ const char *ng_open(const char *image, const char *cache, FILE *log) {
     if (check) fclose(check);
     if (!ok) {
         remove(tmp);
-        return "Ошибка распаковки. Проверьте свободное место на ux0 и файл session.log.";
+        return "Ошибка распаковки. Проверьте свободное место на ux0.";
     }
     /* Vita may refuse to rename over a file. Only an invalid cache can remain. */
     remove(cache);
@@ -131,7 +132,7 @@ static const Record *lookup(const char *name) {
 
 int ng_raw_size(const char *leaf, uint32_t *size) {
 #ifdef NGA_RU
-    if (!strcmp(leaf, "localization.bin") || !strncmp(leaf, "FONT_MENU_", 10)) return 0;
+    if (nga_lang_ru && (!strcmp(leaf, "localization.bin") || !strncmp(leaf, "FONT_MENU_", 10))) return 0;
 #endif
     const Record *r = lookup(leaf);
     if (!store || !r) return 0;
@@ -168,7 +169,7 @@ uint8_t *ng_read(const char *leaf, size_t *size) {
     }
     *size = len;
 #ifdef NGA_RU
-    return ru_localize(leaf, buf, size);
+    return nga_lang_ru ? ru_localize(leaf, buf, size) : buf;
 #else
     return buf;
 #endif

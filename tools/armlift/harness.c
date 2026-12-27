@@ -226,7 +226,15 @@ static void nga_logf(const char *fmt, ...) {
     fflush(nga_log_fp);
 }
 
+#ifdef __vita__
+#define nga_logf(...) ((void)0)
+#define printf(...) ((void)0)
+#define fprintf(stream, ...) ((stream) == stderr ? 0 : (fprintf)((stream), __VA_ARGS__))
+#endif
 static void nga_dump_trace_state(FILE *out, const char *reason, const Context *ctx) {
+#ifdef __vita__
+    return;
+#endif
     if (!out) return;
     fprintf(out, "=== NGA TRACE DUMP (%s) frames=%llu last_dt=%.6f ===\n",
             reason, (unsigned long long)nga_frame_count, nga_last_dt);
@@ -709,7 +717,7 @@ static const uint32_t nga_res_heights[3] = { 320u, 640u, 960u };
 static int nga_res_mode = 0; /* 0=Original 240x320, 1=2x 480x640, 2=3x 720x960 */
 static uint32_t nga_fb_w = 240u, nga_fb_h = 320u;
 static int nga_filter_linear = 1; /* 0=Nearest (Crisp), 1=Linear (Smooth) */
-static int nga_fps_mode = 3; /* 0=30 FPS (Orig), 1=60 FPS, 2=120 FPS, 3=VSync, 4=Uncapped */
+static int nga_fps_mode = 0; /* 0=30 FPS (Orig), 1=60 FPS, 2=120 FPS, 3=VSync, 4=Uncapped */
 static int nga_win_scale = 2; /* 2=480x640, 3=720x960, 4=960x1280 */
 static int nga_menu_open = 0;
 static int nga_menu_tab = 0; /* 0=GRAPHICS, 1=CHEATS, 2=CONTROLS */
@@ -4425,6 +4433,7 @@ static void nga_prefer_discrete_gpu(void) {
 #endif
 }
 
+int nga_lang_ru = 1;
 static int nga_port_settings_path(char *out, size_t out_cap) {
     const char *dis = getenv("NGA_SAVE_DISABLE");
     if (dis && dis[0] && dis[0] != '0') return 0;
@@ -4474,6 +4483,7 @@ static void nga_port_settings_load(void) {
         else if (!strcmp(key, "keep_cam_dist")) nga_keep_cam_dist = val ? 1 : 0;
         else if (!strcmp(key, "fps_mode") && val >= 0 && val <= 4) nga_fps_mode = val;
         else if (!strcmp(key, "audio_muted")) nga_audio_muted = val ? 1 : 0;
+        else if (!strcmp(key, "lang")) nga_lang_ru = val ? 1 : 0;
         else if (!strcmp(key, "cheat_all_levels")) nga_cheat_all_levels = val ? 1 : 0;
         else if (!strcmp(key, "cheat_inf_health")) nga_cheat_inf_health = val ? 1 : 0;
         else if (!strcmp(key, "cheat_speed_mult") && val >= 10 && val <= 50) nga_cheat_speed_mult = val;
@@ -4502,7 +4512,7 @@ static void nga_port_settings_load(void) {
         gles_tex_linear = 1;
         nga_filter_linear = 1;
         nga_keep_cam_dist = 1;
-        nga_fps_mode = 3;
+        nga_fps_mode = 0;
     } else if (nga_gfx_mode == 1) {
         gles_enabled = 1;
         gles_res_preset = 0;
@@ -4532,6 +4542,7 @@ static void nga_port_settings_save(void) {
             "keep_cam_dist=%d\n"
             "fps_mode=%d\n"
             "audio_muted=%d\n"
+            "lang=%d\n"
             "cheat_all_levels=%d\n"
             "cheat_inf_health=%d\n"
             "cheat_speed_mult=%d\n"
@@ -4547,7 +4558,7 @@ static void nga_port_settings_save(void) {
             "touch_mode_chosen=%d\n",
             nga_gfx_mode,
             gles_enabled, gles_res_preset, gles_persp_fix, gles_tex_linear,
-            nga_win_scale, nga_fullscreen, nga_keep_cam_dist, nga_fps_mode, nga_audio_muted,
+            nga_win_scale, nga_fullscreen, nga_keep_cam_dist, nga_fps_mode, nga_audio_muted, nga_lang_ru,
             nga_cheat_all_levels, nga_cheat_inf_health, nga_cheat_speed_mult, nga_cheat_jump_mult,
             nga_touch_mode,
             nga_gyro_lr_deg, nga_gyro_fb_deg, nga_gyro_move_dz,
@@ -4652,7 +4663,7 @@ static void nga_ensure_window(void) {
         if (!gles_init_gl(nga_window, nga_fb_w, nga_fb_h)) {
 #ifdef __vita__
             nga_logf("FluxGL initialization failed");
-            vita_error("Ошибка запуска графики. Проверьте libshacccg.suprx и session.log.");
+            vita_error("Ошибка запуска графики. Проверьте libshacccg.suprx.");
             exit(1);
 #else
             fprintf(stderr, "gles: init failed, continuing headless\n");
@@ -4938,8 +4949,8 @@ static const uint8_t *nga_glyph_5x7(char ch) {
 
 #ifdef NGA_RU
 #include "ru_ui.h"
-#define NGA_LABEL(en, ru) ru
-#define NGA_CELLS(s) ru_width(s)
+#define NGA_LABEL(en, ru) (nga_lang_ru ? (ru) : (en))
+#define NGA_CELLS(s) (nga_lang_ru ? ru_width(s) : strlen(s))
 #else
 #define NGA_LABEL(en, ru) en
 #define NGA_CELLS(s) strlen(s)
@@ -5011,7 +5022,7 @@ static void nga_draw_overlay(void) {
     float ty = py + 26 * s;
     float tw = (pw - 24 * s) / 3.0f;
     nga_ui_tab_y = ty - 2 * s; nga_ui_tab_h = 18 * s; nga_ui_tab_w = tw;
-    static const char *tab_names[3] = { NGA_LABEL("GRAPHICS", "ГРАФИКА"),
+    const char *tab_names[3] = { NGA_LABEL("GRAPHICS", "ГРАФИКА"),
         NGA_LABEL("CHEATS", "ЧИТЫ"), NGA_LABEL("CONTROLS", "УПРАВЛЕНИЕ") };
     if (nga_menu_cursor == 0) {
         gles_ui_rect(px + 6 * s, ty - 2 * s, pw - 12 * s, 18 * s, 55, 105, 185, 150);
@@ -5045,8 +5056,8 @@ static void nga_draw_overlay(void) {
         snprintf(lines[3], sizeof(lines[3]), "3D SMOOTH: %s", gles_persp_fix ? "MODERN" : "ORIGINAL");
         snprintf(lines[4], sizeof(lines[4]), "FILTER: %s", gles_tex_linear ? "LINEAR" : "NEAREST");
 #ifdef __vita__
-        snprintf(lines[5], sizeof(lines[5]), "DISPLAY: 960X544");
-        locked[5] = 1;
+        snprintf(lines[5], sizeof(lines[5]), "%s", nga_lang_ru ? "LANGUAGE: RUSSIAN" : "LANGUAGE: ENGLISH");
+        locked[5] = 0;
 #else
         snprintf(lines[5], sizeof(lines[5]), "FULLSCREEN: %s", nga_fullscreen ? "ON" : "OFF");
 #endif
@@ -6080,7 +6091,16 @@ static void nga_audio_pump(Context *ctx) {
         if (nga_audio_muted) {
             memset(buf, 0, n);
         } else {
-            for (uint32_t i = 0; i < n; i++) buf[i] = host_read8(ctx, nga_audio_pcm_addr + i);
+            for (uint32_t i = 0; i < n;) {
+                uint32_t addr = nga_audio_pcm_addr + i;
+                uint32_t off = addr & (PAGE_SIZE - 1u);
+                uint32_t len = PAGE_SIZE - off;
+                if (len > n - i) len = n - i;
+                const uint8_t *page = read_pages[addr >> PAGE_SHIFT];
+                if (page) memcpy(buf + i, page + off, len);
+                else for (uint32_t j = 0; j < len; ++j) buf[i+j] = host_read8(ctx, addr+j);
+                i += len;
+            }
         }
         if (nga_sdl_audio) SDL_PutAudioStreamData(nga_sdl_audio, buf, (int)n);
         if (dump_fp) { fwrite(buf, 1, n, dump_fp); fflush(dump_fp); }
@@ -6449,6 +6469,31 @@ static void nga_draw_ctrl_picker(void) {
 }
 #endif
 
+#ifdef __vita__
+#include <psp2/display.h>
+static uint32_t pace_last_vblank;
+static int pace_locked;
+static void pace_before_swap(void) {
+    if (nga_fps_mode != 0 || !nga_realtime_clock()) {
+        pace_locked = 0;
+        return;
+    }
+    int v = sceDisplayGetVcount();
+    if (v < 0) { pace_locked = 0; return; }
+    /* Wait only for remaining refreshes, never accumulate missed deadlines. */
+    if (pace_locked) {
+        for (int i=0; i<2 && (uint32_t)v-pace_last_vblank < 2u; ++i) {
+            if (sceDisplayWaitVblankStart()<0 || (v=sceDisplayGetVcount())<0) {
+                pace_locked=0;
+                return;
+            }
+        }
+    }
+    pace_last_vblank=(uint32_t)v;
+    pace_locked=1;
+}
+#endif
+
 static void nga_present(Context *ctx) {
     if (!hle_framebuffer) return;
     /* Repair legacy settings.sav where both Jump (keys[5]) and Change Form (keys[6])
@@ -6591,6 +6636,9 @@ static void nga_present(Context *ctx) {
             SDL_Delay(16);
         }
         uint64_t paused = nga_monotonic_ns() - pause_t0;
+#ifdef __vita__
+        pace_locked=0;
+#endif
         if (nga_next_tick_ns) nga_next_tick_ns += paused;
         if (nga_sdl_audio && !nga_audio_muted && nga_audio_playing) SDL_ResumeAudioStreamDevice(nga_sdl_audio);
     }
@@ -6712,15 +6760,19 @@ static void nga_present(Context *ctx) {
 #ifdef __vita__
         gles_memory_snapshot("select-close");
 #endif
+#ifdef __vita__
+        pace_locked=0;
+#endif
         nga_pause_offset_ns += nga_monotonic_ns() - pause_t0;
         nga_next_tick_ns = 0;
         if (nga_sdl_audio && nga_audio_playing && !nga_audio_muted) SDL_ResumeAudioStreamDevice(nga_sdl_audio);
     }
 
 #ifdef __vita__
-    uint64_t swap_start = nga_monotonic_ns();
+    pace_before_swap();
 #endif
     SDL_GL_SwapWindow(nga_window);
+
     {
         static int last_ww = 0, last_wh = 0;
         int cww = 0, cwh = 0;
@@ -6735,6 +6787,7 @@ static void nga_present(Context *ctx) {
         nga_pending_resize = 0;
         nga_sync_window_size();
     }
+#ifndef __vita__
     if (nga_realtime_clock()) {
         static uint64_t fps_t0 = 0;
         static uint32_t fps_frames = 0;
@@ -6743,12 +6796,9 @@ static void nga_present(Context *ctx) {
         if (!fps_t0) fps_t0 = now_ns;
         else {
             fps_frames++;
-#ifdef __vita__
-            vita_sample_frame(wall_ns - swap_start);
-#endif
         }
         uint64_t dt_ns = now_ns - fps_t0;
-        if (dt_ns >= 500000000ull) {
+        if (dt_ns >= 2000000000ull) {
             double fps = (double)fps_frames * 1e9 / (double)dt_ns;
             char title[128];
             snprintf(title, sizeof(title), "Bounce Boing Touch Voyage [%s] - %.0f FPS",
@@ -6761,16 +6811,12 @@ static void nga_present(Context *ctx) {
                 nga_logf("heartbeat: fps=%.1f frames=%llu last_dt=%.4f heap=0x%X/0x%X hle=%d audio=%d",
                          fps, (unsigned long long)nga_frame_count, nga_last_dt,
                          h ? h->heap_next : 0u, HEAP_SIZE, h ? h->hle_count : 0, nga_audio_playing);
-#ifdef __vita__
-                nga_logf("FluxGL: %ux%u tris=%d sprites=%d %s", gles_fbo_w, gles_fbo_h,
-                         gles_frame_tris, gles_2d_sprite_count, vita_frame_stats());
-                gles_memory_snapshot("heartbeat");
-#endif
             }
             fps_t0 = now_ns;
             fps_frames = 0;
         }
     }
+#endif
     gles_frame_tris = 0;
     gles_sentinel_active = 0;
     gles_2d_sprite_count = 0;
@@ -6843,7 +6889,7 @@ static void nga_fast_cache_flush(void) {
 }
 
 static inline uint32_t nga_fast_cache_idx(uint32_t address) {
-    return ((address >> 1) ^ (address >> 12)) & NGA_FAST_CACHE_MASK;
+    return ((address >> 1) ^ (address >> 12) ^ (address >> 16)) & NGA_FAST_CACHE_MASK;
 }
 
 static inline void nga_fast_cache_put(uint32_t address, Code code) {
@@ -7413,6 +7459,25 @@ static void resolve_fast_import(ImportInfo *imp) {
     }
 }
 
+static inline void bbv_sync_n3d(Context *ctx) {
+    if (gles_ready && ctx->r[0] >= 0x20000000u && ctx->r[0] < 0x30000000u) {
+        /* When GLES2 perspective-correct texturing is active, disable NRenderer's
+           CPU affine-texture triangle subdivider (bit 0x20 of n3d+0x80) and record
+           whether perspective projection (bit 0x40) is enabled. */
+        static int n3d_had_subdiv = 0;
+        gles_n3d_obj = ctx->r[0];
+        uint32_t fl_addr = ctx->r[0] + 0x80u;
+        uint32_t fl = guest_read32(fl_addr);
+        gles_n3d_persp = (fl & 0x40u) != 0;
+        if (fl & 0x20u) n3d_had_subdiv = 1;
+        if (gles_enabled && gles_persp_fix) {
+            if (fl & 0x20u) guest_write32(fl_addr, fl & ~0x20u);
+        } else if (n3d_had_subdiv) {
+            if (!(fl & 0x20u)) guest_write32(fl_addr, fl | 0x20u);
+        }
+    }
+}
+
 static Code host_lookup(Context *ctx, uint32_t address) {
     Harness *harness = (Harness *)ctx->user;
     static int fast_inited = 0, perf_tr = 0, nr_tr = 0, ev_tr = 0, lookup_tr = 0;
@@ -7436,6 +7501,16 @@ static Code host_lookup(Context *ctx, uint32_t address) {
         return hle_ret_lr;
     }
     if (LIKELY(fast_ok)) {
+#ifdef __vita__
+        /* These entries still need per-call N3D side effects, even on a cache hit. */
+        if (address == 0x0009B900u || address == 0x0009B88Cu) {
+            extern void f_0009B900(Context *);
+            extern void f_0009B88C(Context *);
+            bbv_sync_n3d(ctx);
+            if (UNLIKELY((++nga_pump_counter & 65535u) == 0u)) nga_pump(ctx);
+            return address == 0x0009B900u ? f_0009B900 : f_0009B88C;
+        }
+#endif
         uint32_t ci = nga_fast_cache_idx(address);
         NgaFastCacheEntry *ce = &nga_fast_cache[ci];
         if (LIKELY(ce->addr == address && ce->code != NULL)) {
@@ -7839,23 +7914,8 @@ static Code host_lookup(Context *ctx, uint32_t address) {
         }
         if (gles_persp_fix) return nga_smooth_camera_trampoline;
     }
-    if ((aligned == 0x0009B680u || aligned == 0x0009B900u || aligned == 0x0009B88Cu) &&
-        gles_ready && ctx->r[0] >= 0x20000000u && ctx->r[0] < 0x30000000u) {
-        /* When GLES2 perspective-correct texturing is active, disable NRenderer's
-           CPU affine-texture triangle subdivider (bit 0x20 of n3d+0x80) and record
-           whether perspective projection (bit 0x40) is enabled. */
-        static int n3d_had_subdiv = 0;
-        gles_n3d_obj = ctx->r[0];
-        uint32_t fl_addr = ctx->r[0] + 0x80u;
-        uint32_t fl = guest_read32(fl_addr);
-        gles_n3d_persp = (fl & 0x40u) != 0;
-        if (fl & 0x20u) n3d_had_subdiv = 1;
-        if (gles_enabled && gles_persp_fix) {
-            if (fl & 0x20u) guest_write32(fl_addr, fl & ~0x20u);
-        } else if (n3d_had_subdiv) {
-            if (!(fl & 0x20u)) guest_write32(fl_addr, fl | 0x20u);
-        }
-    }
+    if (aligned == 0x0009B680u || aligned == 0x0009B900u || aligned == 0x0009B88Cu)
+        bbv_sync_n3d(ctx);
     if (aligned == 0x0009B680u && gles_ready && ctx->r[1] >= 0x10000000u && ctx->r[1] < 0x30000000u) {
         uint32_t vp = ctx->r[1];
         uint32_t focal = guest_read32(vp + 24u);
@@ -7962,10 +8022,15 @@ static Code host_lookup(Context *ctx, uint32_t address) {
                        0ull, /* Uncapped */
             };
             uint64_t step_ns = nga_realtime_clock() ? step_ns_tbl[nga_fps_mode] : 0ull;
+#ifdef __vita__
+            if (nga_fps_mode == 0) step_ns = 0;
+#endif
             if (step_ns > 0ull) {
                 uint64_t now = nga_monotonic_ns();
                 if (nga_next_tick_ns == 0) nga_next_tick_ns = now;
-                if (now < nga_next_tick_ns) SDL_DelayPrecise(nga_next_tick_ns - now);
+                if (now < nga_next_tick_ns) {
+                    SDL_DelayPrecise(nga_next_tick_ns - now);
+                }
                 now = nga_monotonic_ns();
                 if (now > nga_next_tick_ns + 100000000ull) nga_next_tick_ns = now;
                 nga_next_tick_ns += step_ns;
@@ -8377,9 +8442,11 @@ int main(int argc, char **argv) {
         nga_setenv_nooverwrite("NGA_FIXED_TIME", "1");
     }
 #endif
+#ifndef __vita__
     nga_init_logging(argc, argv);
+#endif
 #ifdef __vita__
-    nga_logf("Vita 0.03 RU VRAM / FluxGL v1.2.0-beta-test (2f7faaa) CACHED");
+
 #endif
 #ifdef NGA_NGAGE
 #ifdef __vita__

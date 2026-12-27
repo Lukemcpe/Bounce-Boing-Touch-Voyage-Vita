@@ -12,7 +12,6 @@ void vita_boot(void) {
     sceIoMkdir(NGA_ROOT, 0777);
     sceIoMkdir(NGA_ROOT "/saves", 0777);
     setenv("NGA_SAVE_DIR", NGA_ROOT "/saves", 1);
-    setenv("NGA_LOG_FILE", NGA_ROOT "/session.log", 1);
     setenv("NGA_WINDOW", "1", 1);
     setenv("NGA_FIXED_TIME", "1", 1);
     setenv("NGA_WIN_W", "960", 1);
@@ -66,31 +65,4 @@ SDL_GLContext SDL_GL_CreateContext(SDL_Window *w) {
         ready = true;
     }
     return &ready;
-}
-
-/* Collect counters after game swaps only. Ignore the wall interval reported
-   by FluxGL since it can include the entire Select pause. */
-static uint64_t swap_total_ns;
-static unsigned swaps, draws, compiles, samples;
-
-void vita_sample_frame(uint64_t swap_ns) {
-    VglFrameProfile p;
-    swap_total_ns += swap_ns;
-    ++swaps;
-    if (vglGetFrameProfile(&p)) {
-        draws += p.draw_calls;
-        compiles += p.shader_compiles;
-        ++samples;
-    }
-}
-
-const char *vita_frame_stats(void) {
-    static char stats[128];
-    int n = snprintf(stats, sizeof(stats), "avg_swap_ms=%.2f frames=%u",
-                     swaps ? (double)swap_total_ns / (swaps * 1e6) : 0.0, swaps);
-    if (samples && n > 0 && n < (int)sizeof(stats))
-        snprintf(stats+n, sizeof(stats)-n, " avg_draws=%.1f shaders=%u",
-                 (double)draws / samples, compiles);
-    swap_total_ns = swaps = draws = compiles = samples = 0;
-    return stats;
 }
