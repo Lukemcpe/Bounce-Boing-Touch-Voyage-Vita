@@ -80,3 +80,40 @@ python3 vita/tools/test_vita_profile.py
 bash vita/tools/test_vita_menu.sh
 bash vita/tools/test_vita_math.sh
 ```
+
+## 0.15 · Wave 1 · Geometry
+
+The renderer still uses the 0.14 shaders and the selected output resolution.
+The textured path now reads each 32-byte indirect vertex through one page
+lookup, then writes view-space XYZ, UV and smooth light directly into the
+existing GL stream. Clipped or split records, flat lighting, the eye texture
+and unsupported modes keep the previous path. No draw order changes.
+
+Direct D30FC calls reuse the transformed vertex when the tag matches.
+The generator must emit SYNC_OUT on a hit. Some later calls only publish
+registers modified since the previous call. Omitting the first spill caused
+a reproducible host failure on Score 2 at frame 206. The fix matched the
+0.14 instruction budgets, triangle counts and heap counters on 360 gameplay
+frames for each of 20 level starts. These headless checks skip GL. They
+do not establish on-device speed or full level completion.
+
+Run `python3 vita/tools/test_wave1.py` after generating portable C to compare
+shader inputs against the general path and check mask, spill and budget handling.
+The private compilation units are cached separately by profile and direct-import
+mode in build/vita. Use `BBV_REUSE=0 PROFILE=1 bash vita/build.sh` to isolate
+the vertex-call optimization while retaining the same GPU stream.
+
+For hardware comparisons, build with `PROFILE=1 bash vita/build.sh`. Start a
+capture with L + R + SELECT and release the buttons. Capture ends after 600
+frames or on a second press. Compare the same route in Skybean 3 and Score 2
+with 0.14 Profile at identical clock, camera and FPS settings. Review the
+median and P95 frame times and inspect pupil depth, foreground overlays,
+texture seams and near-plane clipping.
+
+```sh
+python3 vita/tools/analyze_vita_profile.py path/to/profile-0001.csv
+```
+
+Files are written to `ux0:data/bounce/profile-NNNN.csv`. The new
+`vertex_reuses` counter measures direct-call hits. `fast_tris` is the subset
+of `gpu_tris` using the single-pass emitter. Neither measures GPU duration.

@@ -28,7 +28,7 @@ typedef struct {
     uint32_t tris, sprites, workers, width, height, upload_bytes, upload_calls;
     uint32_t asset_bytes, asset_calls, worker_us, audio_missing, vram_total, vram_free;
     uint32_t main_run_lo, main_run_valid, vblank, flux_valid;
-    unsigned vertices[2], zero_calls, pickup_hits, gpu_tris, lum_tris, affine_calls;
+    unsigned vertices[2], zero_calls, pickup_hits, gpu_tris, lum_tris, affine_calls, vertex_reuses, fast_tris;
     int cpu_mhz, gpu_mhz, bus_mhz, xbar_mhz;
     VglFrameProfile flux;
     char level[48];
@@ -36,7 +36,7 @@ typedef struct {
 typedef struct { uint32_t pc, count; } Hot;
 static BbvFrame rows[CAPACITY], cur;
 unsigned bbv_vertex_counts[2], bbv_zero_calls;
-unsigned bbv_pickup_hits,bbv_gpu_tris,bbv_lum_tris,bbv_affine_calls;
+unsigned bbv_pickup_hits,bbv_gpu_tris,bbv_lum_tris,bbv_affine_calls,bbv_vertex_reuses,bbv_fast_tris;
 static Hot hot[HOT_SIZE];
 static uint32_t lost, samples, stride, count, epoch, phase;
 static uint64_t last, frame_start, swap_tick;
@@ -88,7 +88,7 @@ void bbv_prof_dispatch(uint32_t address) {
     lost++;
 }
 static void start(void) {
-    memset(hot,0,sizeof hot); memset(&cur,0,sizeof cur); bbv_vertex_counts[0]=bbv_vertex_counts[1]=bbv_zero_calls=bbv_pickup_hits=bbv_gpu_tris=bbv_lum_tris=bbv_affine_calls=0;
+    memset(hot,0,sizeof hot); memset(&cur,0,sizeof cur); bbv_vertex_counts[0]=bbv_vertex_counts[1]=bbv_zero_calls=bbv_pickup_hits=bbv_gpu_tris=bbv_lum_tris=bbv_affine_calls=bbv_vertex_reuses=bbv_fast_tris=0;
     count=lost=samples=stride=0;
     if (++epoch == 0) ++epoch;
     phase=BBV_OTHER; paused=0;
@@ -111,21 +111,21 @@ static void export_capture(void) {
     snprintf(tmp,sizeof tmp,"%s.tmp",path);
     FILE *f=fopen(tmp,"w");
     if (!f) { strcpy(status,"PROFILE: WRITE ERROR"); return; }
-    fprintf(f,"# BBV profile 1, build=0.14-menu, frames=%u, dispatch_stride=%u, dropped_samples=%u, total_samples=%u\n",count,SAMPLE_STRIDE,lost,samples);
+    fprintf(f,"# BBV profile 1, build=0.15-wave1, frames=%u, dispatch_stride=%u, dropped_samples=%u, total_samples=%u\n",count,SAMPLE_STRIDE,lost,samples);
     fprintf(f,"frame,level,scene,gameplay,fps_mode,frame_us,telemetry_us");
     for (unsigned p=0;p<BBV_PHASES;p++) fprintf(f,",%s_us",phase_name[p]);
-    fprintf(f,",tris,sprites,workers,width,height,heap_bytes,upload_calls,upload_bytes,asset_calls,asset_bytes,worker_sum_us,audio_missing_samples,vram_total,vram_free,main_run_clocks_low,main_run_valid,vblank,flux_valid,flux_interval_us,draw_calls,indices,layout_hits,layout_misses,skipped_programs,skipped_textures,skipped_streams,shader_compiles,vertices_fast,vertices_fallback,zero_calls,cpu_mhz,gpu_mhz,bus_mhz,xbar_mhz,pickup_hits,gpu_tris,lum_tris,affine_calls\n");
+    fprintf(f,",tris,sprites,workers,width,height,heap_bytes,upload_calls,upload_bytes,asset_calls,asset_bytes,worker_sum_us,audio_missing_samples,vram_total,vram_free,main_run_clocks_low,main_run_valid,vblank,flux_valid,flux_interval_us,draw_calls,indices,layout_hits,layout_misses,skipped_programs,skipped_textures,skipped_streams,shader_compiles,vertices_fast,vertices_fallback,zero_calls,cpu_mhz,gpu_mhz,bus_mhz,xbar_mhz,pickup_hits,gpu_tris,lum_tris,affine_calls,vertex_reuses,fast_tris\n");
     for (unsigned i=0;i<count;i++) {
         const BbvFrame *r=&rows[i]; const VglFrameProfile *v=&r->flux;
         fprintf(f,"%u,%s,%08x,%u,%u,%u,%u",i+1,r->level,r->scene,r->gameplay,r->mode,r->frame_us,r->telemetry_us);
         for (unsigned p=0;p<BBV_PHASES;p++) fprintf(f,",%u",r->phase[p]);
-        fprintf(f,",%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%d,%d,%u,%u,%u,%u\n",
+        fprintf(f,",%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u\n",
           r->tris,r->sprites,r->workers,r->width,r->height,r->heap,r->upload_calls,r->upload_bytes,
           r->asset_calls,r->asset_bytes,r->worker_us,r->audio_missing,r->vram_total,r->vram_free,
           r->main_run_lo,r->main_run_valid,r->vblank,r->flux_valid,v->interval_us,v->draw_calls,v->indices,
           v->layout_hits,v->layout_misses,v->skipped_programs,v->skipped_textures,v->skipped_streams,v->shader_compiles,r->vertices[1],r->vertices[0],
           r->zero_calls,r->cpu_mhz,r->gpu_mhz,r->bus_mhz,r->xbar_mhz,
-          r->pickup_hits,r->gpu_tris,r->lum_tris,r->affine_calls);
+          r->pickup_hits,r->gpu_tris,r->lum_tris,r->affine_calls,r->vertex_reuses,r->fast_tris);
     }
     fprintf(f,"# dispatch samples (not function CPU time; direct calls are invisible)\npc,samples\n");
     for (unsigned i=0;i<HOT_SIZE;i++) if (hot[i].count) fprintf(f,"%08x,%u\n",hot[i].pc,hot[i].count);
@@ -156,6 +156,7 @@ void bbv_prof_frame(uint32_t scene,int gameplay,unsigned mode,uint32_t heap,
             cur.zero_calls=bbv_zero_calls;
             cur.pickup_hits=bbv_pickup_hits; cur.gpu_tris=bbv_gpu_tris;
             cur.lum_tris=bbv_lum_tris; cur.affine_calls=bbv_affine_calls;
+            cur.vertex_reuses=bbv_vertex_reuses; cur.fast_tris=bbv_fast_tris;
 #ifdef __vita__
             /* Read only. Zero between samples, negative means API error. */
             if (count%60==0) {
@@ -168,7 +169,7 @@ void bbv_prof_frame(uint32_t scene,int gameplay,unsigned mode,uint32_t heap,
             rows[count++]=cur;
         }
         if (count==CAPACITY || requested) { requested=0; export_capture(); return; }
-        memset(&cur,0,sizeof cur); bbv_vertex_counts[0]=bbv_vertex_counts[1]=bbv_zero_calls=bbv_pickup_hits=bbv_gpu_tris=bbv_lum_tris=bbv_affine_calls=0; paused=0;
+        memset(&cur,0,sizeof cur); bbv_vertex_counts[0]=bbv_vertex_counts[1]=bbv_zero_calls=bbv_pickup_hits=bbv_gpu_tris=bbv_lum_tris=bbv_affine_calls=bbv_vertex_reuses=bbv_fast_tris=0; paused=0;
         audio_previous=atomic_load(&audio_missing);
         swap_tick=t; last=frame_start=now_us();
     } else if (requested) { requested=0; start(); }

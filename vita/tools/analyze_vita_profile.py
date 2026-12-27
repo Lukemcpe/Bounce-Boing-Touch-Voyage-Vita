@@ -64,6 +64,9 @@ def print_group(label, rows):
                          for r in rows if r["cpu_mhz"])
         for values,n in clocks.items():
             print(f"  Reported CPU/GPU/bus/Xbar MHz: {values} ({n} samples)")
+    if "vertex_reuses" in rows[0]:
+        print(f"  Inlined vertex hits/frame {statistics.mean(r['vertex_reuses'] for r in rows):.1f}, "
+              f"single-pass GPU triangles/frame {statistics.mean(r['fast_tris'] for r in rows):.1f}")
     if "gpu_tris" in rows[0]:
         print(f"  GPU projected tris/frame {statistics.mean(r['gpu_tris'] for r in rows):.1f}, "
               f"additional GPU lighting tris/frame {statistics.mean(r['lum_tris'] for r in rows):.1f}, "

@@ -12,7 +12,7 @@ nr=build/recomp/nrenderer
 mkdir -p "$out" tmp
 python3 vita/prepare.py "$out/runtime"
 export TMPDIR="$PWD/tmp"
-for cmd in arm-vita-eabi-gcc arm-vita-eabi-nm arm-vita-eabi-size arm-vita-eabi-strip vita-elf-create vita-make-fself vita-mksfoex vita-pack-vpk python3; do
+for cmd in git arm-vita-eabi-gcc arm-vita-eabi-nm arm-vita-eabi-size arm-vita-eabi-strip vita-elf-create vita-make-fself vita-mksfoex vita-pack-vpk python3; do
     command -v "$cmd" >/dev/null || { echo "Missing tool: $cmd" >&2; exit 1; }
 done
 for path in game.n-gage build/ngage-parts/part3_Game.sis build/nrenderer-rebased.dll \
@@ -47,26 +47,48 @@ if [[ ${PROFILE:-0} == 1 ]]; then
     profile_src=(vita/profile.c)
     direct_ids+=(000A6AC0 000A36C0 00029D5C 0009A1FC 00035F44 00082B44 00063E1C 000671F4 00020EA0 00033F7C 00087948 00085044)
 fi
+# Cache private ARM units separately for each build mode. Shared sources,
+# generated desktop C and ordinary objects remain usable without Vita flags.
+private="$out/arm-p${PROFILE:-0}-d${BBV_DIRECT:-1}"
+mkdir -p "$private"
+private_jobs=()
+private_fresh() {
+    local obj=$1 dep
+    shift
+    [[ -s $obj && ${REBUILD:-0} != 1 ]] || return 1
+    for dep; do
+        [[ -f $dep && ! $dep -nt $obj ]] || return 1
+    done
+}
+queue_private() {
+    local src=$1 tool=$2 opt=$3 stem obj
+    stem=$(basename "$src" .c)
+    obj="$private/$stem.o"
+    objects+=("$obj")
+    local header=$tool
+    if [[ $tool == probe_calls ]]; then header=profile; fi
+    if private_fresh "$obj" "$src" "$game"/{recomp,functions}.h vita/build.sh "vita/$tool.py" "vita/$header.h"; then
+        return
+    fi
+    private_jobs+=("$src" "$tool" "$opt")
+}
 compile_image() {
     local src=$1 dir=$2 entry=$3 file obj
     local -a pending=()
     mkdir -p "$dir"
     for file in "$src"/code*.c "$src/$entry.c"; do
-        if [[ $file == "$game/code008.c" ]]; then
-            python3 vita/menu_span.py "$file" "$out/code008-menu.c"
-            arm-vita-eabi-gcc -O2 -w "${flags[@]}" "${profile_flags[@]}" -I"$game" -Ivita -c "$out/code008-menu.c" -o "$out/code008-menu.o"
-            objects+=("$out/code008-menu.o")
-            continue
-        fi
-        if [[ $file == "$game/code004.c" ]]; then
-            objects+=("$out/fade.o")
-            continue
-        fi
-        if [[ $file == "$game/code005.c" && ( ${PROFILE:-0} == 1 || ${BBV_DIRECT:-1} == 1 ) ]]; then
-            python3 vita/probe_calls.py "$file" "$out/code005-profile.c"
-            arm-vita-eabi-gcc -O3 -w "${flags[@]}" "${direct_flags[@]}" "${profile_flags[@]}" -I"$game" -Ivita -c "$out/code005-profile.c" -o "$out/code005-profile.o"
-            objects+=("$out/code005-profile.o")
-            continue
+        if [[ $src == "$game" ]]; then
+            case "${file##*/}" in
+                code004.c) queue_private "$file" fade -O2; continue ;;
+                code008.c) queue_private "$file" menu_span -O2; continue ;;
+                code005.c) if [[ ${PROFILE:-0} == 1 || ${BBV_DIRECT:-1} == 1 ]]; then
+                    queue_private "$file" probe_calls -O3; continue
+                fi ;;
+            esac
+            if [[ ${BBV_REUSE:-1} == 1 ]] && grep -qF 'CALL(f_000D30FC);' "$file"; then
+                queue_private "$file" vertex_reuse -O3
+                continue
+            fi
         fi
         obj="$dir/$(basename "${file%.c}").o"
         objects+=("$obj")
@@ -85,12 +107,20 @@ compile_image() {
         ' bash "$dir" "${flags[@]}"
     fi
 }
-# Transform a private copy. Desktop and generated sources remain unchanged.
-python3 vita/fade.py "$game/code004.c" "$out/code004.c"
-arm-vita-eabi-gcc -O2 -w "${flags[@]}" "${profile_flags[@]}" -I"$game" -Ivita -c "$out/code004.c" -o "$out/fade.o.tmp"
-mv "$out/fade.o.tmp" "$out/fade.o"
 compile_image "$nr" build/recomp/vita-obj-nr entries-nr
 compile_image "$game" build/recomp/vita-obj entries
+echo "Vita private units: $((${#private_jobs[@]} / 3)) to compile"
+if (( ${#private_jobs[@]} )); then
+    printf '%s\0' "${private_jobs[@]}" | xargs -0 -P "$JOBS" -n3 bash -ec '
+        dir=$1
+        src=${@: -3:1}
+        tool=${@: -2:1}
+        stem="$dir/$(basename "$src" .c)"
+        python3 "vita/$tool.py" "$src" "$stem.c"
+        arm-vita-eabi-gcc "${!#}" -w "${@:2:$#-4}" -I"$(dirname "$src")" -Ivita -c "$stem.c" -o "$stem.o.tmp"
+        mv "$stem.o.tmp" "$stem.o"
+    ' bash "$private" "${flags[@]}" "${direct_flags[@]}" "${profile_flags[@]}"
+fi
 for src in vita/{platform,audio,ngage,ru,fast_math}.c "$out/runtime/harness.c" "${profile_src[@]}"; do
     obj="$out/$(basename "${src%.c}").o"
     arm-vita-eabi-gcc -O2 -DNGA_RU "${direct_flags[@]}" "${profile_flags[@]}" "${flags[@]}" -Ivita -Ivita/include -Itools/armlift -I"$FLUXGL/source" \
@@ -117,9 +147,9 @@ arm-vita-eabi-size "$out/bounce.elf"
 arm-vita-eabi-strip --strip-debug "$out/bounce.elf"
 vita-elf-create "$out/bounce.elf" "$out/bounce.velf"
 vita-make-fself -c "$out/bounce.velf" "$out/eboot.bin"
-vita-mksfoex -s TITLE_ID=LKBB00001 -s APP_VER=00.14 "Bounce Boing Touch Voyage" "$out/param.sfo"
-vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.14.vpk"
-if [[ ${PROFILE:-0} == 1 ]]; then vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.14-Profile.vpk"; fi
+vita-mksfoex -s TITLE_ID=LKBB00001 -s APP_VER=00.15 "Bounce Boing Touch Voyage" "$out/param.sfo"
+vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.15.vpk"
+if [[ ${PROFILE:-0} == 1 ]]; then vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.15-Profile.vpk"; fi
 art=()
 art_dir="${VITA_ART_DIR:-vita/sce_sys}"
 with_art=0
@@ -172,7 +202,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
         for path, dims in images.items():
             if struct.unpack(">IIBB", z.read(path)[16:26]) != (*dims, 8, 3):
                 raise SystemExit("Unexpected indexed PNG header: "+path)
-    if b"00.14" not in z.read("sce_sys/param.sfo"):
+    if b"00.15" not in z.read("sce_sys/param.sfo"):
         raise SystemExit("Unexpected version")
     if z.testzip() or {p.filename for p in z.infolist() if not p.is_dir()} != expected:
         raise SystemExit("Unexpected VPK contents")

@@ -62,6 +62,8 @@ int main(void) {
       { BBV_SCOPE(BBV_TEXTURE); tick+=30; }
       tick+=40; }
     for (unsigned i=0;i<256;i++) BBV_DISPATCH(0x11012344);
+    extern unsigned bbv_vertex_reuses, bbv_fast_tris;
+    bbv_vertex_reuses=78; bbv_fast_tris=39;
     BBV_UPLOAD_BYTES(64); BBV_WORKER_US(20); BBV_AUDIO_MISSING(3);
     tick+=50; frame(); assert(access(NGA_ROOT "/profile-0001.csv",F_OK)!=0);
     bbv_prof_pause(); tick+=3000000; frame();
@@ -91,9 +93,11 @@ def main():
         assert [r["zero_calls"] for r in a]==[1234,0]
         assert not any(r["cpu_mhz"] or r["gpu_mhz"] for r in a)
         assert a[0]["geometry_us"]==60 and a[0]["texture_us"]==30 and a[0]["guest_other_us"]==60
+        assert a[0]["vertex_reuses"]==78 and a[0]["fast_tris"]==39
         assert a[0]["upload_bytes"]==64 and a[0]["audio_missing_samples"]==3 and a[0]["worker_sum_us"]==20
         assert a[0]["level"]=="skybean_level01.hgr" and hot[0x11012344]==1
         b, _=read_capture(d/"ux0:data/bounce/profile-0002.csv")
+        assert all(r["fast_tris"]==r["vertex_reuses"]==0 for r in b)
         assert len(b)==600 and all(r["frame_us"]==33334 for r in b)
         print("PASS: exact exclusive times, nested scopes, pause exclusion, dispatch, audio, manual and automatic export")
 if __name__=="__main__":

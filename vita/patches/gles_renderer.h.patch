@@ -1,5 +1,5 @@
 diff --git a/tools/armlift/gles_renderer.h b/tools/armlift/gles_renderer.h
-index d7748a7..38ab7ac 100644
+index d7748a7..7885a42 100644
 --- a/tools/armlift/gles_renderer.h
 +++ b/tools/armlift/gles_renderer.h
 @@ -5,6 +5,9 @@
@@ -640,11 +640,12 @@ index d7748a7..38ab7ac 100644
          }
      }
      gles_pending_clear = 0;
-@@ -925,7 +1213,24 @@ static void gles_begin_3d_if_needed(Context *ctx, uint32_t fb_addr, uint32_t lw,
+@@ -925,7 +1213,25 @@ static void gles_begin_3d_if_needed(Context *ctx, uint32_t fb_addr, uint32_t lw,
      gles_2d_sprite_count = 0;
  }
  
 +static void gles_submit_nr_tris_inner(Context *ctx, uint32_t fb_addr, uint32_t fb_w, uint32_t fb_h);
++#include "gpu_stream.h"
 +static inline float bbv_channel(unsigned channel) {
 +#ifdef __vita__
 +    /* Main render thread only. Exact byte/255 results, including endpoints. */
@@ -665,7 +666,7 @@ index d7748a7..38ab7ac 100644
      uint32_t nr = ctx->r[0];
      uint32_t tris = ctx->r[1];
      uint32_t count = ctx->r[2];
-@@ -989,9 +1294,9 @@ static void gles_submit_nr_tris(Context *ctx, uint32_t fb_addr, uint32_t fb_w, u
+@@ -989,9 +1295,9 @@ static void gles_submit_nr_tris(Context *ctx, uint32_t fb_addr, uint32_t fb_w, u
      float vp_scale = (float)(gles_active_vp_scale ? gles_active_vp_scale : 1u);
      float inv_w = 2.0f / ((float)lw * vp_scale);
      float inv_h = 2.0f / ((float)lh * vp_scale);
@@ -678,7 +679,7 @@ index d7748a7..38ab7ac 100644
  
      int indirect = (flags & 0x800u) != 0;
      int rgb_lit  = (flags & 0x10000u) != 0;
-@@ -999,15 +1304,56 @@ static void gles_submit_nr_tris(Context *ctx, uint32_t fb_addr, uint32_t fb_w, u
+@@ -999,15 +1305,64 @@ static void gles_submit_nr_tris(Context *ctx, uint32_t fb_addr, uint32_t fb_w, u
      int has_z    = (flags & 0x1u) != 0;
      uint32_t vstride = (has_tex && !has_lit) ? (has_z ? 12u : 8u) : 16u;
  
@@ -711,6 +712,14 @@ index d7748a7..38ab7ac 100644
 +    }
 +
 +#ifdef __vita__
++    /* Pupil depth bias, flat-shaded lighting and unusual materials keep
++       the general path below. This batch cannot change its camera mid-draw. */
++    const int stream_tex=gpu_view && has_tex && gl_tex && gl_tex!=gles_eye_tex &&
++                         (!has_lit || smooth);
++    const BbvStream stream={gles_cam_err_valid ? gles_obj_err[0] : 0.0f,
++        gles_cam_err_valid ? gles_obj_err[1] : 0.0f,
++        gles_cam_err_valid ? gles_obj_err[2] : 0.0f, live_z_shift,
++        bbv_view[1], -0.72f-bbv_view[3], has_lit, rgb_lit};
 +    /* Resolve a batch once when the entire index list fits on a guest page. */
 +    const uint8_t *index_batch=indirect && count && count<=PAGE_SIZE/12u &&
 +        (tris & (PAGE_SIZE-1u))<=PAGE_SIZE-count*12u ? mem_read_span(ctx,tris,count*12u) : NULL;
@@ -735,9 +744,22 @@ index d7748a7..38ab7ac 100644
          } else {
              uint32_t base = tris + t * (vstride * 3u);
              va[0] = base + 0u;
-@@ -1016,21 +1362,62 @@ static void gles_submit_nr_tris(Context *ctx, uint32_t fb_addr, uint32_t fb_w, u
+@@ -1015,22 +1370,75 @@ static void gles_submit_nr_tris(Context *ctx, uint32_t fb_addr, uint32_t fb_w, u
+             va[2] = base + vstride * 2u;
          }
          if (!va[0] || !va[1] || !va[2]) continue;
++#ifdef __vita__
++        if (stream_tex && bbv_emit_textured(ctx,va,&stream,gles_verts+gles_vert_count,&gles_frame_max_y)) {
++#ifdef NGA_PROFILE
++            extern unsigned bbv_gpu_tris,bbv_fast_tris;
++            ++bbv_gpu_tris;
++            ++bbv_fast_tris;
++#endif
++            gles_vert_count+=3;
++            ++gles_frame_tris;
++            continue;
++        }
++#endif
  
 +        /* Ensure all 3 vertices of a triangle use a consistent projection path so
 +           we never mix w_clip = vz with w_clip = 1.0f within the same triangle. */
@@ -803,7 +825,7 @@ index d7748a7..38ab7ac 100644
                      if (has_tex) {
                          cr[k] = cg[k] = cb[k] = lum;
                      } else if (tex_env == 1u) {
-@@ -1066,23 +1453,6 @@ static void gles_submit_nr_tris(Context *ctx, uint32_t fb_addr, uint32_t fb_w, u
+@@ -1066,23 +1474,6 @@ static void gles_submit_nr_tris(Context *ctx, uint32_t fb_addr, uint32_t fb_w, u
              cb[0] = cb[1] = cb[2] = flat_b;
          }
  
@@ -827,7 +849,7 @@ index d7748a7..38ab7ac 100644
          int is_bounce_pupil = 0;
          if (gl_tex && gl_tex == gles_eye_tex && has_tex) {
              int ok_u = 1, ok_v_lo = 1, ok_v_hi = 1;
-@@ -1097,6 +1467,29 @@ static void gles_submit_nr_tris(Context *ctx, uint32_t fb_addr, uint32_t fb_w, u
+@@ -1097,6 +1488,29 @@ static void gles_submit_nr_tris(Context *ctx, uint32_t fb_addr, uint32_t fb_w, u
              if (ok_u && (ok_v_lo || ok_v_hi)) is_bounce_pupil = 1;
          }
  
@@ -857,7 +879,7 @@ index d7748a7..38ab7ac 100644
          for (int k = 0; k < 3; k++) {
              uint32_t vxy = guest_read32(va[k] + 0u);
              int16_t sx = (int16_t)(vxy >> 16);
-@@ -1118,25 +1511,14 @@ static void gles_submit_nr_tris(Context *ctx, uint32_t fb_addr, uint32_t fb_w, u
+@@ -1118,25 +1532,14 @@ static void gles_submit_nr_tris(Context *ctx, uint32_t fb_addr, uint32_t fb_w, u
                     and infinite subpixel precision without int16 clamping or CPU
                     triangle subdivision. */
                  float vx = tvx[k], vy = tvy[k], vz = tvz[k];
@@ -889,7 +911,7 @@ index d7748a7..38ab7ac 100644
                          }
                      }
                      if (is_bounce_pupil) {
-@@ -1202,7 +1584,7 @@ static void gles_submit_nr_tris(Context *ctx, uint32_t fb_addr, uint32_t fb_w, u
+@@ -1202,7 +1605,7 @@ static void gles_submit_nr_tris(Context *ctx, uint32_t fb_addr, uint32_t fb_w, u
  }
  
  /* Colored-rect batcher for the GLES2 Tab Settings overlay. */
@@ -898,7 +920,7 @@ index d7748a7..38ab7ac 100644
  static GlesVert gles_ui_verts[GLES_UI_MAX_VERTS];
  static int gles_ui_count;
  static int gles_ui_w = 480, gles_ui_h = 640;
-@@ -1397,7 +1779,7 @@ static void gles_ensure_touch_icons(void) {
+@@ -1397,7 +1800,7 @@ static void gles_ensure_touch_icons(void) {
      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -907,7 +929,7 @@ index d7748a7..38ab7ac 100644
      free(rgba);
  }
  
-@@ -1483,7 +1865,7 @@ static void gles_ensure_ctrl_icons(void) {
+@@ -1483,7 +1886,7 @@ static void gles_ensure_ctrl_icons(void) {
                  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
                  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
                  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -916,7 +938,7 @@ index d7748a7..38ab7ac 100644
              }
              free(idxs);
              free(rgba);
-@@ -1530,6 +1912,7 @@ static void gles_ui_draw_ctrl_icon(int idx, float x, float y, float w, float h,
+@@ -1530,6 +1933,7 @@ static void gles_ui_draw_ctrl_icon(int idx, float x, float y, float w, float h,
  #endif
  
  static GLuint gles_get_2d_texture(Context *ctx, uint32_t pixels, uint32_t w, uint32_t h) {
@@ -924,7 +946,7 @@ index d7748a7..38ab7ac 100644
      if (!pixels || w == 0 || h == 0 || w > 1024 || h > 1024) return 0;
      gles_2d_tex_tick++;
  
-@@ -1582,7 +1965,7 @@ static GLuint gles_get_2d_texture(Context *ctx, uint32_t pixels, uint32_t w, uin
+@@ -1582,7 +1986,7 @@ static GLuint gles_get_2d_texture(Context *ctx, uint32_t pixels, uint32_t w, uin
      }
  
      glBindTexture(GL_TEXTURE_2D, e->gl_tex);
@@ -933,7 +955,7 @@ index d7748a7..38ab7ac 100644
      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, want_lin ? GL_LINEAR : GL_NEAREST);
-@@ -1598,6 +1981,7 @@ static GLuint gles_get_2d_texture(Context *ctx, uint32_t pixels, uint32_t w, uin
+@@ -1598,6 +2002,7 @@ static GLuint gles_get_2d_texture(Context *ctx, uint32_t pixels, uint32_t w, uin
  }
  
  static void gles_submit_2d_sprite(Context *ctx, uint32_t fb_addr, uint32_t fb_w, uint32_t fb_h) {
@@ -941,7 +963,7 @@ index d7748a7..38ab7ac 100644
      if (!gles_ready || !gles_enabled || !fb_addr) return;
      if (gles_2d_sprite_count >= GLES_MAX_2D_SPRITES) return;
  
-@@ -1923,6 +2307,7 @@ static void gles_draw_transition_overlay(uint32_t lw, uint32_t lh) {
+@@ -1923,6 +2328,7 @@ static void gles_draw_transition_overlay(uint32_t lw, uint32_t lh) {
  
  /* Composite current frame (3D HD FBO + 2D HUD, or pure 2D) onto the default window framebuffer. */
  static void gles_composite_to_screen(Context *ctx, SDL_Window *win, uint32_t fb_addr, uint32_t lw, uint32_t lh, int upload_2d) {
@@ -949,7 +971,7 @@ index d7748a7..38ab7ac 100644
      if (!gles_ready) return;
      gles_flush_batch();
      if (gles_discard_fb && gles_frame_tris > 0 && gles_fbo) {
-@@ -1959,51 +2344,118 @@ static void gles_composite_to_screen(Context *ctx, SDL_Window *win, uint32_t fb_
+@@ -1959,51 +2365,118 @@ static void gles_composite_to_screen(Context *ctx, SDL_Window *win, uint32_t fb_
      }
      glViewport(vx, vy, vw, vh);
  
@@ -1093,7 +1115,7 @@ index d7748a7..38ab7ac 100644
              while (i < npix) {
                  uint32_t a = fb_addr + i * 2u;
                  uint32_t off = a & (PAGE_SIZE - 1u);
-@@ -2013,11 +2465,7 @@ static void gles_composite_to_screen(Context *ctx, SDL_Window *win, uint32_t fb_
+@@ -2013,11 +2486,7 @@ static void gles_composite_to_screen(Context *ctx, SDL_Window *win, uint32_t fb_
                      if (chunk > npix - i) chunk = npix - i;
                      const uint16_t *src16 = (const uint16_t *)(rp + off);
                      uint32_t *out32 = rgba_2d + i;
@@ -1106,7 +1128,7 @@ index d7748a7..38ab7ac 100644
                      i += chunk;
                  } else {
                      uint16_t px = (uint16_t)(host_read8(ctx, a) | ((uint16_t)host_read8(ctx, a + 1u) << 8));
-@@ -2040,10 +2488,10 @@ static void gles_composite_to_screen(Context *ctx, SDL_Window *win, uint32_t fb_
+@@ -2040,10 +2509,10 @@ static void gles_composite_to_screen(Context *ctx, SDL_Window *win, uint32_t fb_
                  has_2d_overlay = 1;
              }
          }
