@@ -14,6 +14,10 @@
 #include <psp2/io/stat.h>
 
 #define CAPACITY 600
+#ifdef BBV_AFFINITY_TEST
+#include "affinity_trial.h"
+_Static_assert(CAPACITY==600,"Review the affinity schedule");
+#endif
 #define HOT_SIZE 4096u
 #define SAMPLE_STRIDE 256u
 static const char *phase_name[BBV_PHASES] = {
@@ -30,7 +34,7 @@ typedef struct {
     uint32_t main_run_lo, main_run_valid, vblank, flux_valid;
     uint32_t delay_calls, delay_request, delay_elapsed;
     uint32_t tick, affinity, migrations, preempts, interrupts, releases;
-    int core, prev_core;
+    int core, prev_core, trial;
     uint32_t system_valid, active_mask, idle_lo[3], switches[3];
     unsigned vertices[2], zero_calls, pickup_hits, gpu_tris, lum_tris, affine_calls, vertex_reuses, fast_tris;
     int cpu_mhz, gpu_mhz, bus_mhz, xbar_mhz;
@@ -81,7 +85,14 @@ void bbv_prof_leave(BbvScope *s) {
 void bbv_prof_request(void) { requested = 1; }
 int bbv_prof_should_tick(void) { return bbv_prof_active || requested; }
 const char *bbv_prof_status(void) { return status; }
-void bbv_prof_pause(void) { if (bbv_prof_active) paused = 1; }
+void bbv_prof_pause(void) {
+    if (!bbv_prof_active) return;
+    paused=1;
+#ifdef BBV_AFFINITY_TEST
+    trial_restore();
+    requested=1; /* end this trial before measuring another scene */
+#endif
+}
 void bbv_prof_audio(unsigned missing) { atomic_fetch_add_explicit(&audio_missing, missing, memory_order_relaxed); }
 void bbv_prof_workers(uint32_t us) { cur.worker_us += us; }
 void bbv_prof_upload(uint32_t bytes) { cur.upload_calls++; cur.upload_bytes += bytes; }
@@ -107,6 +118,9 @@ static void start(void) {
     if (++epoch == 0) ++epoch;
     phase=BBV_OTHER; paused=0;
     audio_previous=atomic_load(&audio_missing);
+#ifdef BBV_AFFINITY_TEST
+    trial_begin();
+#endif
     last=frame_start=swap_tick=now_us();
     strcpy(status,"PROFILE: RECORDING");
     bbv_prof_active=1;
@@ -125,13 +139,13 @@ static void export_capture(void) {
     snprintf(tmp,sizeof tmp,"%s.tmp",path);
     FILE *f=fopen(tmp,"w");
     if (!f) { strcpy(status,"PROFILE: WRITE ERROR"); return; }
-    fprintf(f,"# BBV profile 1, build=0.16-wave1, frames=%u, dispatch_stride=%u, dropped_samples=%u, total_samples=%u\n",count,SAMPLE_STRIDE,lost,samples);
+    fprintf(f,"# BBV profile 1, build=0.17-wave1, frames=%u, dispatch_stride=%u, dropped_samples=%u, total_samples=%u\n",count,SAMPLE_STRIDE,lost,samples);
     fprintf(f,"frame,level,scene,gameplay,fps_mode,frame_us,telemetry_us");
     for (unsigned p=0;p<BBV_PHASES;p++) fprintf(f,",%s_us",phase_name[p]);
     fprintf(f,",tris,sprites,workers,width,height,heap_bytes,upload_calls,upload_bytes,asset_calls,asset_bytes,worker_sum_us,audio_missing_samples,vram_total,vram_free,main_run_clocks_low,main_run_valid,vblank,flux_valid,flux_interval_us,draw_calls,indices,layout_hits,layout_misses,skipped_programs,skipped_textures,skipped_streams,shader_compiles,vertices_fast,vertices_fallback,zero_calls,cpu_mhz,gpu_mhz,bus_mhz,xbar_mhz,pickup_hits,gpu_tris,lum_tris,affine_calls,vertex_reuses,fast_tris");
     fprintf(f,",capture_tick,main_core,previous_core,affinity_mask,main_migrations,main_preempts,main_interrupts,main_releases,system_valid,active_cpu_mask");
     for (int c=0;c<3;c++) fprintf(f,",cpu%d_idle_low,cpu%d_switches",c,c);
-    fprintf(f,",sleep_calls,sleep_request_us,sleep_elapsed_us\n");
+    fprintf(f,",sleep_calls,sleep_request_us,sleep_elapsed_us,affinity_trial\n");
     for (unsigned i=0;i<count;i++) {
         const BbvFrame *r=&rows[i]; const VglFrameProfile *v=&r->flux;
         fprintf(f,"%u,%s,%08x,%u,%u,%u,%u",i+1,r->level,r->scene,r->gameplay,r->mode,r->frame_us,r->telemetry_us);
@@ -147,7 +161,7 @@ static void export_capture(void) {
                 r->affinity,r->migrations,r->preempts,r->interrupts,r->releases,
                 r->system_valid,r->active_mask);
         for (int c=0;c<3;c++) fprintf(f,",%u,%u",r->idle_lo[c],r->switches[c]);
-        fprintf(f,",%u,%u,%u\n",r->delay_calls,r->delay_request,r->delay_elapsed);
+        fprintf(f,",%u,%u,%u,%d\n",r->delay_calls,r->delay_request,r->delay_elapsed,r->trial);
     }
     fprintf(f,"# dispatch samples (not function CPU time; direct calls are invisible)\npc,samples\n");
     for (unsigned i=0;i<HOT_SIZE;i++) if (hot[i].count) fprintf(f,"%08x,%u\n",hot[i].pc,hot[i].count);
@@ -205,9 +219,25 @@ void bbv_prof_frame(uint32_t scene,int gameplay,unsigned mode,uint32_t heap,
                 cur.xbar_mhz=scePowerGetGpuXbarClockFrequency();
             }
 #endif
+#ifdef BBV_AFFINITY_TEST
+            cur.trial=trial_failed ? -1 : (trial_pinned ? 2 : 1);
+#endif
             rows[count++]=cur;
         }
-        if (count==CAPACITY || requested) { requested=0; export_capture(); return; }
+        if (count==CAPACITY || requested) {
+            requested=0;
+#ifdef BBV_AFFINITY_TEST
+            if (!trial_restore()) trial_restore();
+#endif
+            export_capture();
+#ifdef BBV_AFFINITY_TEST
+            if (trial_pinned) strcpy(status,"PROFILE: RESTART TO RESTORE CPU MASK");
+#endif
+            return;
+        }
+#ifdef BBV_AFFINITY_TEST
+        trial_next(count);
+#endif
         memset(&cur,0,sizeof cur); bbv_vertex_counts[0]=bbv_vertex_counts[1]=bbv_zero_calls=bbv_pickup_hits=bbv_gpu_tris=bbv_lum_tris=bbv_affine_calls=bbv_vertex_reuses=bbv_fast_tris=0; paused=0;
         audio_previous=atomic_load(&audio_missing);
         swap_tick=t; last=frame_start=now_us();

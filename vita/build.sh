@@ -45,6 +45,10 @@ if [[ ${BBV_STREAM:-1} != 1 ]]; then
 fi
 profile_flags=()
 profile_src=()
+if [[ ${BBV_AFFINITY_TEST:-0} == 1 && ${PROFILE:-0} != 1 ]]; then
+    echo 'BBV_AFFINITY_TEST requires PROFILE=1' >&2
+    exit 2
+fi
 if [[ ${PROFILE:-0} == 1 ]]; then
     profile_flags=(-DNGA_PROFILE)
     profile_src=(vita/profile.c)
@@ -130,6 +134,9 @@ if (( ${#private_jobs[@]} )); then
         mv "$stem.o.tmp" "$stem.o"
     ' bash "$private" "${flags[@]}" "${direct_flags[@]}" "${profile_flags[@]}"
 fi
+if [[ ${BBV_AFFINITY_TEST:-0} == 1 ]]; then
+    profile_flags+=(-DBBV_AFFINITY_TEST)
+fi
 for src in vita/{platform,audio,ngage,ru,fast_math}.c "$out/runtime/harness.c" "${profile_src[@]}"; do
     obj="$out/$(basename "${src%.c}").o"
     arm-vita-eabi-gcc -O2 -DNGA_RU "${direct_flags[@]}" "${profile_flags[@]}" "${flags[@]}" -Ivita -Ivita/include -Itools/armlift -I"$FLUXGL/source" \
@@ -156,9 +163,10 @@ arm-vita-eabi-size "$out/bounce.elf"
 arm-vita-eabi-strip --strip-debug "$out/bounce.elf"
 vita-elf-create "$out/bounce.elf" "$out/bounce.velf"
 vita-make-fself -c "$out/bounce.velf" "$out/eboot.bin"
-vita-mksfoex -s TITLE_ID=LKBB00001 -s APP_VER=00.16 "Bounce Boing Touch Voyage" "$out/param.sfo"
-vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.16.vpk"
-if [[ ${PROFILE:-0} == 1 ]]; then vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.16-Profile.vpk"; fi
+vita-mksfoex -s TITLE_ID=LKBB00001 -s APP_VER=00.17 "Bounce Boing Touch Voyage" "$out/param.sfo"
+vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.17.vpk"
+if [[ ${PROFILE:-0} == 1 ]]; then vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.17-Profile.vpk"; fi
+if [[ ${BBV_AFFINITY_TEST:-0} == 1 ]]; then vpk="${vpk%-Profile.vpk}-Affinity.vpk"; fi
 art=()
 art_dir="${VITA_ART_DIR:-vita/sce_sys}"
 with_art=0
@@ -211,7 +219,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
         for path, dims in images.items():
             if struct.unpack(">IIBB", z.read(path)[16:26]) != (*dims, 8, 3):
                 raise SystemExit("Unexpected indexed PNG header: "+path)
-    if b"00.16" not in z.read("sce_sys/param.sfo"):
+    if b"00.17" not in z.read("sce_sys/param.sfo"):
         raise SystemExit("Unexpected version")
     if z.testzip() or {p.filename for p in z.infolist() if not p.is_dir()} != expected:
         raise SystemExit("Unexpected VPK contents")

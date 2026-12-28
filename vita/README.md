@@ -81,6 +81,46 @@ bash vita/tools/test_vita_menu.sh
 bash vita/tools/test_vita_math.sh
 ```
 
+## 0.17 · Wave 1 · CPU affinity experiment
+
+The ordinary Profile and release builds keep the original scheduling policy.
+For the optional test run
+
+```sh
+PROFILE=1 BBV_AFFINITY_TEST=1 bash vita/build.sh
+```
+
+Install the resulting `0.17-Affinity.vpk` from `build/vita/`. It uses the
+same title ID. Wait for gameplay to settle in Skybean 2, select the 60 FPS
+mode and hold a fixed view with no movement. Tap L + R + SELECT together
+once. Keep the clock settings unchanged for all 600 frames. Transfer the
+newest numbered CSV from `ux0:data/bounce/` and run
+
+```sh
+python3 vita/tools/analyze_vita_profile.py path/to/profile-0001.csv
+```
+
+The test starts only when the main thread can run on all three user cores.
+A uses the original mask (0x70000). B pins the main thread to CPU0 (0x10000).
+The two pixel workers stay on CPU1 and CPU2. The capture uses twelve 50-frame
+blocks in the order AB BA BA AB AB BA. It restores the original mask on
+completion, early stop and menu entry. If the SDK fails to restore the mask
+twice, restart the application. The experiment never changes the CPU clock.
+
+The CSV column `affinity_trial` contains 0 for normal profiling, 1 for A, 2
+for B and -1 for an unsupported mask or a failed operation. The analyzer
+checks actual masks and CPU IDs. It discards the first five frames in each
+block. For the paired comparison it skips pairs if mean triangle count or
+draw calls differ by over 5% (one count tolerance). A negative difference
+means a shorter frame on CPU0. Inspect the frame time distribution and
+repeat at another fixed view before deciding on a default. The per-core
+idle estimates include other processes. Main thread time includes busy
+waits. The sample at the end of a frame cannot tell how long the thread
+spent on each core.
+
+Run `python3 vita/tools/test_affinity.py` for host-side tests of the capture,
+mask restoration and analyzer with simulated kernel counters.
+
 ## 0.16 · Wave 1 · Thread scheduling and CPU work
 
 Start a Profile capture with L + R + SELECT after entering Touch 1

@@ -81,6 +81,63 @@ def scheduler(rows):
           f"{percentile(waits,.95)/1000:.3f} ms (wall time, includes CPU work)")
 
 
+def affinity_comparison(rows):
+    """Compare adjacent pairs in a single capture, skipping transition frames."""
+    if not any(r.get("affinity_trial",0) for r in rows):
+        return
+    if any(r["affinity_trial"] < 0 for r in rows):
+        print("  Affinity test invalid: unsupported initial mask or API failure")
+        return
+    if len(rows)!=600 or any(r["capture_tick"]!=i+1 for i,r in enumerate(rows)):
+        print("  Affinity test incomplete: repeat a continuous 600-frame capture")
+        return
+    order = "ABBABAABABBA"
+    for i,r in enumerate(rows):
+        pin = order[i//50]=="B"
+        if (r["affinity_trial"]!=1+pin or not r["main_run_valid"] or
+            r["affinity_mask"]!=(0x10000 if pin else 0x70000) or
+            (pin and r["main_core"]!=0)):
+            print("  Affinity test invalid: schedule or observed mask/core mismatch")
+            return
+    conditions = ("level","scene","gameplay","fps_mode","width","height","workers")
+    if len({tuple(r[k] for k in conditions) for r in rows})!=1:
+        print("  Affinity test invalid: scene, mode or worker count changed")
+        return
+    clocks={(r["cpu_mhz"],r["gpu_mhz"]) for r in rows if r["cpu_mhz"]>0 and r["gpu_mhz"]>0}
+    if len(clocks)>1:
+        print("  Affinity test invalid: reported CPU or GPU clock changed")
+        return
+    blocks=[rows[i+5:i+50] for i in range(0,600,50)]
+    def mean(block,key="frame_us"):
+        return statistics.mean(r[key] for r in block)
+    print("  Affinity comparison, excluding the first 5 frames per block")
+    for key,name in (("A","Auto"),("B","CPU0")):
+        selected = [b for label,b in zip(order,blocks) if label==key]
+        group = [r for b in selected for r in b]
+        migrations = sum((b[-1]["main_migrations"]-b[0]["main_migrations"]) & 0xffffffff
+                         for b in selected)
+        print(f"    {name}: n={len(group)}, {1e6/mean(group):.2f} FPS, "
+              f"mean/P95 {mean(group)/1000:.3f}/{percentile([r['frame_us'] for r in group],.95)/1000:.3f} ms, "
+              f"{migrations/(len(group)-len(selected)):.2f} migrations/frame, "
+              f"{mean(group,'tris'):.1f} tris, wait {mean(group,'worker_wait_us')/1000:.3f} ms")
+    # A fixed view is still required. Counts alone cannot control for game logic.
+    differences=[]
+    for i in range(0,12,2):
+        a,b=blocks[i:i+2]
+        if order[i]=="B":
+            a,b=b,a
+        if any(abs(mean(a,k)-mean(b,k))>max(1,.05*max(mean(a,k),mean(b,k)))
+               for k in ("tris","draw_calls")):
+            continue
+        differences.append((mean(b)-mean(a))/1000)
+    if len(differences)<4:
+        print("    Too few similar pairs. Repeat without moving the camera.")
+    else:
+        print(f"    CPU0 minus Auto, median of {len(differences)} comparable pairs: "
+              f"{statistics.median(differences):+.3f} ms, CPU0 faster in "
+              f"{sum(d<0 for d in differences)}/{len(differences)} pairs")
+
+
 def print_group(label, rows):
     times = [r["frame_us"] for r in rows]
     avg = statistics.mean(times)
@@ -151,6 +208,7 @@ def main():
     for path in args.captures:
         rows, hot=read_capture(path)
         print(f"\n=== {path} ===")
+        affinity_comparison(rows)
         groups=defaultdict(list)
         for r in rows:
             groups[(r["level"],r["gameplay"],r["scene"],r["fps_mode"],r["width"],r["height"])].append(r)
