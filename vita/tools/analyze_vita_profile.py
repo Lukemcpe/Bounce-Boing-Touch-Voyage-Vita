@@ -149,6 +149,13 @@ def print_group(label, rows):
     print(f"  >33.33ms: {sum(t>33334 for t in times)}/{len(times)}; "
           f">16.67ms: {sum(t>16667 for t in times)}/{len(times)}")
     scheduler(rows)
+    if "mesh_sent" in rows[0]:
+        sent=sum(r["mesh_sent"] for r in rows)
+        used=sum(r["mesh_uses"] for r in rows)
+        print(f"  Early projection vertices queued={sent}, results consumed={used}, "
+              f"frames with useful work={sum(r['mesh_uses']>0 for r in rows)}")
+        print(f"  Native dots/frame={statistics.mean(r['dot_calls'] for r in rows):.1f}, "
+              f"orthographic projections/frame={statistics.mean(r['ortho_calls'] for r in rows):.1f}")
     if "batched_calls" in rows[0]:
         batched=sum(r["batched_calls"] for r in rows)
         zero=sum(r["zero_calls"] for r in rows)

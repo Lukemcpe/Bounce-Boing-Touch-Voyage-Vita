@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory(dir=root/"tmp") as folder:
     (d/"jobs.inc").write_text(jobs[jobs.index("#include <stdatomic.h>"):jobs.index("/* Published")]+
         jobs[jobs.index("static int bbv_worker("):jobs.index("static void bbv_stop_jobs(")]+
         jobs[jobs.index("static int bbv_post("):jobs.index("/* dst=NULL")])
-    subprocess.run(["cc","-std=c11","-O2","-pthread","-DBBV_GEOMETRY_JOBS","-DBBV_GPU_BIAS",
+    subprocess.run(["cc","-std=c11","-O2","-pthread","-DBBV_MESH","-DBBV_GEOMETRY_JOBS","-DBBV_GPU_BIAS",
                     "-Ibuild/recomp/game","-Ivita","-I",d,"vita/tools/test_wave18.c",
                     "-o",d/"test"],cwd=root,check=True)
     subprocess.run([d/"test"],timeout=30,check=True)

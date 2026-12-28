@@ -79,6 +79,8 @@ int main(void) {
     bbv_prof_request(); frame(); assert(bbv_prof_active);
     extern unsigned bbv_zero_calls; bbv_zero_calls=1234;
     extern unsigned bbv_batched_calls,bbv_vector_calls,bbv_job_vertices;
+    extern unsigned bbv_dot_calls,bbv_mesh_sent,bbv_mesh_uses,bbv_ortho_calls;
+    bbv_dot_calls=93; bbv_mesh_sent=135; bbv_mesh_uses=114; bbv_ortho_calls=21;
     bbv_batched_calls=1100; bbv_vector_calls=73; bbv_job_vertices=96;
     { BBV_SCOPE(BBV_29D5C);
         BBV_SCENE_MARK(0x64dd0); tick+=9; BBV_SCENE_MARK(0); tick+=1;
@@ -119,7 +121,8 @@ def main():
         assert not any(r["cpu_mhz"] or r["gpu_mhz"] for r in a)
         assert a[0]["geometry_us"]==60 and a[0]["texture_us"]==30 and a[0]["guest_other_us"]==50
         assert a[0]["scene_longest_us"]==9 and a[0]["scene_target"]==0x64dd0
-        for k,v in (("batched_calls",1100),("vector_calls",73),("job_vertices",96)):
+        for k,v in (("batched_calls",1100),("vector_calls",73),("job_vertices",96),
+                    ("dot_calls",93),("mesh_sent",135),("mesh_uses",114),("ortho_calls",21)):
             assert a[0][k]==v and a[1][k]==0
         assert a[0]["vertex_reuses"]==78 and a[0]["fast_tris"]==39
         assert a[0]["upload_bytes"]==64 and a[0]["audio_missing_samples"]==3 and a[0]["worker_sum_us"]==20

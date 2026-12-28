@@ -13,11 +13,19 @@ typedef struct {
 #ifdef BBV_GEOMETRY_JOBS
     GlesVert *vertices;
 #endif
+#ifdef BBV_MESH
+    void (*project)(void);
+#endif
     uint32_t *dst;
 } BbvJob;
 static BbvJob bbv_jobs[2];
 static unsigned bbv_workers;
 static int bbv_attempted;
+#ifdef BBV_MESH
+void bbv_mesh_retire(void);
+#else
+#define bbv_mesh_retire() ((void)0)
+#endif
 
 /* Published by the render thread before posting jobs. The three slices
  * do not overlap and GL submission happens only after their completion.
@@ -88,6 +96,10 @@ static int bbv_worker(SceSize size, void *arg) {
         #ifdef NGA_PROFILE
         uint32_t start_us=sceKernelGetProcessTimeLow();
 #endif
+#ifdef BBV_MESH
+        if (j->project) j->project();
+        else
+#endif
 #ifdef BBV_GEOMETRY_JOBS
         if (j->vertices) bbv_finish_vertices(j->vertices,j->count);
         else
@@ -103,6 +115,7 @@ static int bbv_worker(SceSize size, void *arg) {
 }
 
 static void bbv_stop_jobs(void) {
+    bbv_mesh_retire();
     while (bbv_workers) {
         BbvJob *j=&bbv_jobs[--bbv_workers];
         atomic_store(&j->posted,0);
@@ -151,6 +164,26 @@ static void bbv_join(BbvJob *j) {
     BBV_WORKER_US(j->elapsed_us);
 }
 
+#ifdef BBV_MESH
+/* Drain the single outstanding snapshot before another producer can
+ * reuse this ticket, including shutdown and a failed semaphore post. */
+static BbvJob *bbv_mesh_pending;
+void bbv_mesh_retire(void) {
+    if (!bbv_mesh_pending) return;
+    bbv_join(bbv_mesh_pending);
+    bbv_mesh_pending->project=NULL;
+    bbv_mesh_pending=NULL;
+}
+int bbv_mesh_submit(void (*task)(void)) {
+    if (!bbv_workers || bbv_mesh_pending) return 0;
+    BbvJob *j=&bbv_jobs[bbv_workers-1];
+    j->project=task;
+    if (!bbv_post(j)) { j->project=NULL; return 0; }
+    bbv_mesh_pending=j;
+    return 1;
+}
+#endif
+
 #ifdef BBV_GEOMETRY_JOBS
 #include "geometry_jobs.h"
 #endif
@@ -164,6 +197,7 @@ static int bbv_parallel(uint32_t addr,uint32_t n,uint32_t *dst,uint32_t *result)
     if (!bbv_workers) return 0;
     for (uint32_t p=addr>>PAGE_SHIFT; p<=((addr+2*n-1)>>PAGE_SHIFT); ++p)
         if (!read_pages[p] || ((!dst || bbv_bg_target) && read_pages[p]!=write_pages[p])) return 0;
+    bbv_mesh_retire();
     uint32_t chunk=(n/(bbv_workers+1))&~31u;
     uint32_t total=0;
     unsigned sent=0;

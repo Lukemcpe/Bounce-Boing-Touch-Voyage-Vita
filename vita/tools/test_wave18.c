@@ -39,6 +39,10 @@ static void *worker(void *arg) {
 static uint8_t ram[8192];
 static uint8_t *pages[]={ram,ram+4096,NULL};
 
+#ifdef BBV_MESH
+#include "test_mesh.h"
+#endif
+
 static void test_scene(Context *c) {
     store32(ram+180,512);
     for (unsigned i=0;i<120;i++) {
@@ -71,6 +75,9 @@ int main(void) {
         atomic_store(&bbv_jobs[i].posted,UINT32_MAX-1);
         assert(!pthread_create(&workers[i],NULL,worker,&ids[i]));
     }
+#ifdef BBV_MESH
+    test_mesh(&c);
+#endif
     GlesVert scalar[405], parallel[405];
     uint32_t va[]={256,512,768};
     float y1=-2,y2=-2;

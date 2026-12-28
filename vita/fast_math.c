@@ -74,6 +74,12 @@ ENTRY(000D30FC,19)
     if (UNLIKELY(!sp)) return __real_f_000D30FC(c);
     const uint8_t *v=mem_read_span(c,load32(sp),20);
     if (!v) return __real_f_000D30FC(c);
+#ifdef BBV_MESH
+    if (c->r[14]==0xa3794u) {
+        const uint8_t *i=mem_read_span(c,c->r[13]+36,4);
+        if (i && !load32(i)) bbv_mesh_begin(c);
+    }
+#endif
     if (load32(v+16)!=c->r[3]) {
         int ok = bbv_vertex_miss(c,sp);
 #ifdef NGA_PROFILE
@@ -158,3 +164,39 @@ ENTRY(000D2D28,26)
 ENTRY(000D2D84,26)
     if (!bbv_vector3(c,1)) __real_f_000D2D84(c);
 }
+
+#ifdef BBV_DOT
+/* Collision routines under 20098 repeatedly reduce 3D / 4D vectors.
+ * The last branch is a tail call to CC4DC. r1 still holds the last
+ * product, LR and NZCV survive, and the first PUSH remains in RAM. */
+static inline int bbv_dot(Context *c,unsigned count) {
+    uint32_t sp=c->r[13]-24, bytes=count*4;
+    if (c->depth>=RECOMP_DEPTH_LIMIT || c->exit) return 0;
+    for (int i=0;i<2;i++)
+        if (sp-c->r[i]<bytes || c->r[i]-sp<24) return 0;
+    const uint8_t *lhs=mem_read_span(c,c->r[0],bytes);
+    const uint8_t *rhs=mem_read_span(c,c->r[1],bytes);
+    uint8_t *stack=mem_write_span(c,sp,24);
+    if (!lhs || !rhs || !stack || stack!=mem_read_span(c,sp,24)) return 0;
+    float x[4],y[4];
+    memcpy(x,lhs,bytes); memcpy(y,rhs,bytes);
+    float sum=x[0]*y[0]+x[1]*y[1];
+    if (count==4) sum+=x[2]*y[2];
+    float last=x[count-1]*y[count-1];
+    sum+=last;
+    memcpy(stack,c->r+4,20); store32(stack+20,c->r[14]);
+    memcpy(c->r,&sum,4); memcpy(c->r+1,&last,4);
+    finish(c,c->r[14],count==3 ? 24 : 32);
+#ifdef NGA_PROFILE
+    extern unsigned bbv_dot_calls;
+    ++bbv_dot_calls;
+#endif
+    return 1;
+}
+ENTRY(000D1A7C,24)
+    if (!bbv_dot(c,3)) __real_f_000D1A7C(c);
+}
+ENTRY(000D1AC8,32)
+    if (!bbv_dot(c,4)) __real_f_000D1AC8(c);
+}
+#endif

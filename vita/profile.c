@@ -35,6 +35,7 @@ typedef struct {
     uint32_t delay_calls, delay_request, delay_elapsed;
     uint32_t tick, affinity, migrations, preempts, interrupts, releases;
     int core, prev_core, trial;
+    unsigned dots,mesh_sent,mesh_uses,ortho;
     unsigned batched,job_vertices,scene_max,scene_pc,vector_calls;
     uint32_t system_valid, active_mask, idle_lo[3], switches[3];
     unsigned vertices[2], zero_calls, pickup_hits, gpu_tris, lum_tris, affine_calls, vertex_reuses, fast_tris;
@@ -45,6 +46,7 @@ typedef struct {
 typedef struct { uint32_t pc, count; } Hot;
 static BbvFrame rows[CAPACITY], cur;
 unsigned bbv_vertex_counts[2], bbv_zero_calls;
+unsigned bbv_dot_calls,bbv_mesh_sent,bbv_mesh_uses,bbv_ortho_calls;
 unsigned bbv_batched_calls,bbv_job_vertices,bbv_vector_calls;
 static uint32_t scene_tag;
 unsigned bbv_pickup_hits,bbv_gpu_tris,bbv_lum_tris,bbv_affine_calls,bbv_vertex_reuses,bbv_fast_tris;
@@ -124,8 +126,15 @@ void bbv_prof_dispatch(uint32_t address) {
     }
     lost++;
 }
+static void reset_frame(void) {
+    memset(&cur,0,sizeof cur);
+    bbv_vertex_counts[0]=bbv_vertex_counts[1]=bbv_zero_calls=bbv_pickup_hits=0;
+    bbv_gpu_tris=bbv_lum_tris=bbv_affine_calls=bbv_vertex_reuses=bbv_fast_tris=0;
+    bbv_batched_calls=bbv_job_vertices=bbv_vector_calls=scene_tag=0;
+    bbv_dot_calls=bbv_mesh_sent=bbv_mesh_uses=bbv_ortho_calls=0;
+}
 static void start(void) {
-    memset(hot,0,sizeof hot); memset(&cur,0,sizeof cur); bbv_vertex_counts[0]=bbv_vertex_counts[1]=bbv_zero_calls=bbv_pickup_hits=bbv_gpu_tris=bbv_lum_tris=bbv_affine_calls=bbv_vertex_reuses=bbv_fast_tris=bbv_batched_calls=bbv_job_vertices=bbv_vector_calls=scene_tag=0;
+    memset(hot,0,sizeof hot); reset_frame();
     capture_tick=count=lost=samples=stride=0;
     if (++epoch == 0) ++epoch;
     phase=BBV_OTHER; paused=0;
@@ -151,13 +160,13 @@ static void export_capture(void) {
     snprintf(tmp,sizeof tmp,"%s.tmp",path);
     FILE *f=fopen(tmp,"w");
     if (!f) { strcpy(status,"PROFILE: WRITE ERROR"); return; }
-    fprintf(f,"# BBV profile 1, build=0.18-wave1, frames=%u, dispatch_stride=%u, dropped_samples=%u, total_samples=%u\n",count,SAMPLE_STRIDE,lost,samples);
+    fprintf(f,"# BBV profile 1, build=0.19-wave2, frames=%u, dispatch_stride=%u, dropped_samples=%u, total_samples=%u\n",count,SAMPLE_STRIDE,lost,samples);
     fprintf(f,"frame,level,scene,gameplay,fps_mode,frame_us,telemetry_us");
     for (unsigned p=0;p<BBV_PHASES;p++) fprintf(f,",%s_us",phase_name[p]);
     fprintf(f,",tris,sprites,workers,width,height,heap_bytes,upload_calls,upload_bytes,asset_calls,asset_bytes,worker_sum_us,audio_missing_samples,vram_total,vram_free,main_run_clocks_low,main_run_valid,vblank,flux_valid,flux_interval_us,draw_calls,indices,layout_hits,layout_misses,skipped_programs,skipped_textures,skipped_streams,shader_compiles,vertices_fast,vertices_fallback,zero_calls,cpu_mhz,gpu_mhz,bus_mhz,xbar_mhz,pickup_hits,gpu_tris,lum_tris,affine_calls,vertex_reuses,fast_tris");
     fprintf(f,",capture_tick,main_core,previous_core,affinity_mask,main_migrations,main_preempts,main_interrupts,main_releases,system_valid,active_cpu_mask");
     for (int c=0;c<3;c++) fprintf(f,",cpu%d_idle_low,cpu%d_switches",c,c);
-    fprintf(f,",sleep_calls,sleep_request_us,sleep_elapsed_us,affinity_trial,batched_calls,job_vertices,scene_longest_us,scene_target,vector_calls\n");
+    fprintf(f,",sleep_calls,sleep_request_us,sleep_elapsed_us,affinity_trial,batched_calls,job_vertices,scene_longest_us,scene_target,vector_calls,dot_calls,mesh_sent,mesh_uses,ortho_calls\n");
     for (unsigned i=0;i<count;i++) {
         const BbvFrame *r=&rows[i]; const VglFrameProfile *v=&r->flux;
         fprintf(f,"%u,%s,%08x,%u,%u,%u,%u",i+1,r->level,r->scene,r->gameplay,r->mode,r->frame_us,r->telemetry_us);
@@ -174,7 +183,7 @@ static void export_capture(void) {
                 r->system_valid,r->active_mask);
         for (int c=0;c<3;c++) fprintf(f,",%u,%u",r->idle_lo[c],r->switches[c]);
         fprintf(f,",%u,%u,%u,%d",r->delay_calls,r->delay_request,r->delay_elapsed,r->trial);
-        fprintf(f,",%u,%u,%u,%u,%u\n",r->batched,r->job_vertices,r->scene_max,r->scene_pc,r->vector_calls);
+        fprintf(f,",%u,%u,%u,%u,%u,%u,%u,%u,%u\n",r->batched,r->job_vertices,r->scene_max,r->scene_pc,r->vector_calls,r->dots,r->mesh_sent,r->mesh_uses,r->ortho);
     }
     fprintf(f,"# dispatch samples (not function CPU time; direct calls are invisible)\npc,samples\n");
     for (unsigned i=0;i<HOT_SIZE;i++) if (hot[i].count) fprintf(f,"%08x,%u\n",hot[i].pc,hot[i].count);
@@ -238,6 +247,8 @@ void bbv_prof_frame(uint32_t scene,int gameplay,unsigned mode,uint32_t heap,
             cur.batched=bbv_batched_calls;
             cur.job_vertices=bbv_job_vertices;
             cur.vector_calls=bbv_vector_calls;
+            cur.dots=bbv_dot_calls; cur.ortho=bbv_ortho_calls;
+            cur.mesh_sent=bbv_mesh_sent; cur.mesh_uses=bbv_mesh_uses;
             rows[count++]=cur;
         }
         if (count==CAPACITY || requested) {
@@ -254,7 +265,7 @@ void bbv_prof_frame(uint32_t scene,int gameplay,unsigned mode,uint32_t heap,
 #ifdef BBV_AFFINITY_TEST
         trial_next(count);
 #endif
-        memset(&cur,0,sizeof cur); bbv_vertex_counts[0]=bbv_vertex_counts[1]=bbv_zero_calls=bbv_pickup_hits=bbv_gpu_tris=bbv_lum_tris=bbv_affine_calls=bbv_vertex_reuses=bbv_fast_tris=bbv_batched_calls=bbv_job_vertices=bbv_vector_calls=scene_tag=0; paused=0;
+        reset_frame(); paused=0;
         audio_previous=atomic_load(&audio_missing);
         swap_tick=t; last=frame_start=now_us();
     } else if (requested) { requested=0; start(); }

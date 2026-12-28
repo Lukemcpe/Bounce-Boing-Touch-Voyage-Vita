@@ -81,6 +81,58 @@ bash vita/tools/test_vita_menu.sh
 bash vita/tools/test_vita_math.sh
 ```
 
+## 0.19 · Wave 2 · Projection and collision math
+
+Keep the same clock settings, camera route and FPS mode across captures.
+Build with `PROFILE=1 bash vita/build.sh`. To measure the early projection
+queue separately, repeat with `BBV_MESH=0 PROFILE=1 bash vita/build.sh`.
+Both commands produce the same filename. Save the first VPK before
+rebuilding. The 0.18 texture-coordinate jobs have their own switch.
+There is no change to clocks, affinity, the simulation step or shaders.
+
+* A36C0 uses D30FC for the three indexed vertices of each triangle. On
+  the first triangle of a large, tightly packed draw, the render thread
+  copies the camera, transform and vertex data. Eligibility requires
+  64–512 eight-byte triangles, ten-byte source vertices and a range of
+  48–256 vertex slots starting at zero. A worker publishes projections
+  in groups of 16. D30FC checks live input bytes before using a result.
+  Late, changed and unsupported inputs take the local path. Jobs drain
+  before reusing their semaphore, buffer or thread. No guest pointer or
+  GL context goes to the worker.
+* Orthographic draws now use the D3438 clamp rules. At or behind the
+  near plane, D3518 uses the saved reciprocal at matrix offset 156.
+  D31C0 leaves screen XY intact, sets clip bit zero and returns the
+  pre-OR mask byte in r1. The guest POP restores that reciprocal to r3.
+  This branch has a different stack footprint and budget from D3218.
+* Collision code reached through 29F8C and 20098 uses three- and
+  four-component dot products. D1A7C and D1AC8 now preserve float order,
+  flags, stack spills and the 24/32 instruction charges with native math.
+  Set `BBV_DOT=0` to retain the generated functions.
+
+Press L + R + SELECT after the camera settles on Skybean 2. Capture 600
+frames and repeat on Touch 1. Collect the numbered CSV files from
+`ux0:data/bounce/` and use `python3 vita/tools/analyze_vita_profile.py FILE`.
+Compare median and P95 frame time, A36C0, 29F8C, worker waits and triangle
+counts against 0.18. Check clipping when the camera moves through geometry
+and during transitions. A win requires a repeatable on-device improvement.
+
+* `mesh_sent` counts source slots queued. `mesh_uses` counts completed
+  projections consumed on cache misses. A result can be reused and can
+  cross a frame boundary. These counts differ from `job_vertices`, which
+  measures later processing of GL vertex attributes.
+* `ortho_calls` counts unclipped native orthographic projections and
+  `dot_calls` counts both new vector reductions. `vertices_fallback`
+  counts misses still requiring generated code.
+
+Host checks use the commands in the 0.18 section. The worker test also
+covers 600 projection batches, changing inputs, page splits, unavailable
+pages and failed posts. In a headless replay, 360 scripted gameplay ticks
+at each of 20 level starts matched 0.18 for guest budget, triangle count,
+heap cursor and save data. In Skybean 2, between ticks 1 and 360, adding
+the near-plane path reduced generated D30FC misses from 95,383 to 35
+out of 341,181. This measures coverage on the host. It cannot predict
+Vita frame rates or verify rendered pixels.
+
 ## 0.18 · Wave 1 · Scene updates and geometry
 
 Build with `PROFILE=1 bash vita/build.sh` for the new counters. Leave

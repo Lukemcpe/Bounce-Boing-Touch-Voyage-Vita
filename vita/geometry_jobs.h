@@ -9,6 +9,7 @@ static unsigned bbv_start_vertices(GlesVert *v,unsigned n) {
         return 0;
     }
     unsigned jobs=n>=192 && bbv_workers>=2 ? 2u : 1u;
+    if (jobs==bbv_workers) bbv_mesh_retire();
     unsigned sent=0;
     for (unsigned i=0;i<jobs;i++) {
         unsigned len=i+1<jobs ? (n/2u)&~7u : n;
