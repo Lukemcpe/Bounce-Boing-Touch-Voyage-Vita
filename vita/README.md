@@ -81,6 +81,48 @@ bash vita/tools/test_vita_menu.sh
 bash vita/tools/test_vita_math.sh
 ```
 
+## 0.16 · Wave 1 · Thread scheduling and CPU work
+
+Start a Profile capture with L + R + SELECT after entering Touch 1
+(D_bt01, skybean_level05.hgr). Keep the same FPS mode, clocks, display
+settings and route. Release the buttons and let 600 frames complete.
+Run `python3 vita/tools/analyze_vita_profile.py path/to/profile-NNNN.csv`
+on the file from `ux0:data/bounce/`.
+
+The main thread can run on several cores during one capture. The analyzer
+reports core samples, affinity, migration and preemption counts from the
+kernel. Samples at presentation are not a residency histogram. System idle
+counters cover all software on each core. The analyzer estimates ratios from
+counter deltas over consecutive frames, handling 32-bit wrap and excluding
+pause gaps in 0.16. The time counters can update in bursts. Compare long
+runs and check the raw counters if an API returns zero or an implausible
+ratio. Time scheduled includes any busy waits. SDL delays can overlap pacing
+and other measured phases. Swap duration is host wall time, not a GPU timer.
+The build leaves clocks, affinity and priorities unchanged.
+
+Three default changes can be disabled independently when building.
+
+* `BBV_MATH=0` keeps the original generated float calls in five routines
+  including 20098. The optimized path inlines 171 sites, preserving the
+  guest budget, register publication and order of operations.
+* `BBV_TRI=0` keeps the original A36C0 argument setup. The fast path
+  checks the mesh, stack and index spans before reading the three indices.
+  It falls back for page boundaries and overlap. Experimental vertex reuse
+  takes precedence when enabled.
+* `BBV_STREAM=0` keeps subimage updates on consecutive large RGBA frames.
+  Redefining a full texture can avoid a copy of the previous data in FluxGL.
+  Check fades and HUD and compare upload time and minimum free VRAM.
+
+Use `BBV_MATH=0 BBV_TRI=0 BBV_STREAM=0 PROFILE=1 bash vita/build.sh` for
+a control with the same instrumentation. For the default test build use
+`PROFILE=1 bash vita/build.sh`. Both commands write the same Profile VPK name.
+
+Run `python3 vita/tools/test_wave16.py` after generating portable C. On a host
+with GL disabled the 0.16 CPU paths matched the 0.15 control in guest budget,
+triangle counts, heap cursor and save bytes across 360 scripted ticks at
+each of 20 level starts. Timing varied across runs. Check performance,
+graphics and frame pacing on the device before drawing conclusions.
+
 ## 0.15 · Wave 1 · Geometry
 
 The renderer still uses the 0.14 shaders and the selected output resolution.

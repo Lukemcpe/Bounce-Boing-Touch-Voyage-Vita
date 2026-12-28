@@ -41,6 +41,46 @@ def read_capture(path):
 def percentile(x, p):
     return sorted(x)[max(0, math.ceil(p*len(x))-1)]
 
+def scheduler(rows):
+    # Kernel counters can update in bursts and wrap. Compare whole runs
+    # across adjacent samples only, never infer idle from one long frame.
+    def tick(r):
+        return r.get("capture_tick", r["frame"])
+    adj = [(a,b) for a,b in zip(rows,rows[1:]) if tick(b)==tick(a)+1]
+    main = [(a,b) for a,b in adj if a.get("main_run_valid") and b.get("main_run_valid")]
+    system = [(a,b) for a,b in adj if a.get("system_valid") and b.get("system_valid")]
+    def total(pairs, key):
+        return sum((b[key]-a[key]) & 0xffffffff for a,b in pairs)
+    def wall(pairs):
+        return sum(b["frame_us"] for _,b in pairs)
+    if wall(main):
+        ratio = total(main,"main_run_clocks_low") / wall(main)
+        print(f"  Main thread run/wall estimate: {100*ratio:.2f}% over {len(main)} intervals")
+        if "main_core" in rows[0]:
+            cores = Counter(b["main_core"] for _,b in main)
+            masks = sorted({hex(b["affinity_mask"]) for _,b in main})
+            print(f"  Main thread core samples {dict(cores)}, affinity {masks}, "
+                  f"migrations={total(main,'main_migrations')}, "
+                  f"thread preemptions={total(main,'main_preempts')}, "
+                  f"interrupt preemptions={total(main,'main_interrupts')}")
+    if wall(system):
+        for i in range(3):
+            idle = total(system, f"cpu{i}_idle_low")
+            fraction = idle / wall(system)
+            estimate = f"{100*fraction:.2f}%" if 0 < fraction <= 1 else "unconfirmed"
+            print(f"  CPU{i} system idle estimate {estimate}, "
+                  f"switches={total(system, f'cpu{i}_switches')} over {len(system)} intervals")
+    elif "system_valid" in rows[0]:
+        print("  System idle counters unavailable or no consecutive samples")
+    if "sleep_calls" in rows[0]:
+        print(f"  Explicit SDK delays via SDL: {sum(r['sleep_calls'] for r in rows)} calls, "
+              f"requested/elapsed mean {statistics.mean(r['sleep_request_us'] for r in rows)/1000:.3f}/"
+              f"{statistics.mean(r['sleep_elapsed_us'] for r in rows)/1000:.3f} ms (within phases)")
+    waits = [r["pacing_us"]+r["worker_wait_us"]+r["swap_us"] for r in rows]
+    print(f"  Pacing + worker wait + swap mean/P95 = {statistics.mean(waits)/1000:.3f}/"
+          f"{percentile(waits,.95)/1000:.3f} ms (wall time, includes CPU work)")
+
+
 def print_group(label, rows):
     times = [r["frame_us"] for r in rows]
     avg = statistics.mean(times)
@@ -51,13 +91,7 @@ def print_group(label, rows):
           f"{percentile(times,.95)/1000:.2f}/{percentile(times,.99)/1000:.2f}/{max(times)/1000:.2f} ms")
     print(f"  >33.33ms: {sum(t>33334 for t in times)}/{len(times)}; "
           f">16.67ms: {sum(t>16667 for t in times)}/{len(times)}")
-    # SCAN only adjacent frames. The low word wraps during long sessions.
-    pairs = [(b["frame_us"], (b["main_run_clocks_low"]-a["main_run_clocks_low"]) & 0xffffffff)
-             for a,b in zip(rows,rows[1:]) if b["frame"]==a["frame"]+1 and
-             a.get("main_run_valid") and b.get("main_run_valid")]
-    if pairs and sum(t for t,_ in pairs):
-        ratio = sum(d for _,d in pairs)/sum(t for t,_ in pairs)
-        print(f"  Main thread run/wall estimate: {100*ratio:.2f}% over {len(pairs)} intervals")
+    scheduler(rows)
     if "zero_calls" in rows[0]:
         print(f"  D2914 fast calls/frame: {statistics.mean(r['zero_calls'] for r in rows):.1f}")
         clocks = Counter(tuple(r[k+"_mhz"] for k in ("cpu","gpu","bus","xbar"))

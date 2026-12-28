@@ -186,9 +186,17 @@ static inline bool SDL_InitSubSystem(uint32_t flags) { (void)flags; return true;
 static inline void SDL_Quit(void) {}
 static inline uint64_t SDL_GetTicksNS(void) { return sceKernelGetProcessTimeWide() * 1000ull; }
 static inline uint64_t SDL_GetTicks(void) { return sceKernelGetProcessTimeWide() / 1000ull; }
-static inline void SDL_Delay(uint32_t ms) { sceKernelDelayThread(ms * 1000u); }
-static inline void SDL_DelayNS(uint64_t ns) { sceKernelDelayThread((uint32_t)(ns / 1000ull)); }
-static inline void SDL_DelayPrecise(uint64_t ns) { sceKernelDelayThread((uint32_t)(ns / 1000ull)); }
+static inline void bbv_delay_us(uint32_t us) {
+#ifdef NGA_PROFILE
+    extern void bbv_prof_delay(uint32_t);
+    bbv_prof_delay(us);
+#else
+    sceKernelDelayThread(us);
+#endif
+}
+static inline void SDL_Delay(uint32_t ms) { bbv_delay_us(ms * 1000u); }
+static inline void SDL_DelayNS(uint64_t ns) { bbv_delay_us((uint32_t)(ns / 1000ull)); }
+static inline void SDL_DelayPrecise(uint64_t ns) { SDL_DelayNS(ns); }
 
 static inline const char *SDL_GetBasePath(void) { return "ux0:data/bounce/"; }
 static inline const char *SDL_GetAndroidInternalStoragePath(void) { return "ux0:data/bounce"; }

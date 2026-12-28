@@ -21,6 +21,7 @@ void bbv_prof_asset(const char *leaf, uint32_t bytes);
 void bbv_prof_upload(uint32_t bytes);
 void bbv_prof_workers(uint32_t us);
 void bbv_prof_audio(unsigned missing);
+void bbv_prof_delay(uint32_t us);
 void bbv_prof_request(void);
 int bbv_prof_should_tick(void);
 const char *bbv_prof_status(void);

@@ -3,7 +3,9 @@
 from pathlib import Path
 import subprocess
 import tempfile
-from analyze_vita_profile import read_capture
+from analyze_vita_profile import read_capture, scheduler
+import contextlib
+import io
 
 ROOT = Path(__file__).resolve().parents[2]
 HEADERS = {
@@ -13,7 +15,16 @@ uint64_t sceKernelGetProcessTimeWide(void);
 """,
     "psp2/kernel/threadmgr.h": """
 #include <stdint.h>
-typedef struct { unsigned size; uint64_t runClocks; } SceKernelThreadInfo;
+typedef struct { unsigned size; uint64_t runClocks;
+ int currentCpuId, lastExecutedCpuId, currentCpuAffinityMask, changeCpuCount;
+ unsigned threadPreemptCount, intrPreemptCount, threadReleaseCount;
+} SceKernelThreadInfo;
+typedef struct {
+ unsigned size, activeCpuMask;
+ struct { uint64_t idleClock; unsigned threadSwitchCount; } cpuInfo[4];
+} SceKernelSystemInfo;
+int sceKernelGetSystemInfo(SceKernelSystemInfo *);
+int sceKernelDelayThread(uint32_t);
 int sceKernelGetThreadId(void);
 int sceKernelGetThreadInfo(int, SceKernelThreadInfo *);
 """,
@@ -42,9 +53,19 @@ TEST = r'''
 #include <psp2/io/stat.h>
 #include <vitaGL.h>
 static uint64_t tick;
+int sceKernelDelayThread(uint32_t us) { tick+=us+2; return 0; }
 uint64_t sceKernelGetProcessTimeWide(void) { return tick; }
 int sceKernelGetThreadId(void) { return 1; }
-int sceKernelGetThreadInfo(int id,SceKernelThreadInfo *i) { (void)id; i->runClocks=tick*2; return 0; }
+int sceKernelGetThreadInfo(int id,SceKernelThreadInfo *i) { (void)id; i->runClocks=tick+0xfffffff0;
+    i->currentCpuId=2; i->currentCpuAffinityMask=0x70000;
+    i->changeCpuCount=tick/33334; return 0;
+}
+int sceKernelGetSystemInfo(SceKernelSystemInfo *s) {
+    assert(s->size==sizeof(*s)); s->activeCpuMask=7;
+    s->cpuInfo[1].idleClock=0xfffeffff+tick/2;
+    s->cpuInfo[1].threadSwitchCount=tick/33334;
+    return 0;
+}
 int sceDisplayGetVcount(void) { return (int)(tick/16); }
 int sceIoGetstat(const char *path,SceIoStat *s) { (void)s; return access(path,F_OK); }
 uint32_t vglMemTotal(int k) { (void)k; return 128u<<20; }
@@ -65,7 +86,7 @@ int main(void) {
     extern unsigned bbv_vertex_reuses, bbv_fast_tris;
     bbv_vertex_reuses=78; bbv_fast_tris=39;
     BBV_UPLOAD_BYTES(64); BBV_WORKER_US(20); BBV_AUDIO_MISSING(3);
-    tick+=50; frame(); assert(access(NGA_ROOT "/profile-0001.csv",F_OK)!=0);
+    bbv_prof_delay(48); frame(); assert(access(NGA_ROOT "/profile-0001.csv",F_OK)!=0);
     bbv_prof_pause(); tick+=3000000; frame();
     bbv_prof_request(); tick+=100; frame(); assert(!bbv_prof_active);
     assert(access(NGA_ROOT "/profile-0001.csv",F_OK)==0);
@@ -96,9 +117,21 @@ def main():
         assert a[0]["vertex_reuses"]==78 and a[0]["fast_tris"]==39
         assert a[0]["upload_bytes"]==64 and a[0]["audio_missing_samples"]==3 and a[0]["worker_sum_us"]==20
         assert a[0]["level"]=="skybean_level01.hgr" and hot[0x11012344]==1
+        assert a[0]["sleep_elapsed_us"]==50 and a[0]["sleep_request_us"]==48 and a[1]["sleep_calls"]==0
+        assert [r["capture_tick"] for r in a]==[1,3]
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            scheduler(a)
+        assert "run/wall" not in out.getvalue()
         b, _=read_capture(d/"ux0:data/bounce/profile-0002.csv")
         assert all(r["fast_tris"]==r["vertex_reuses"]==0 for r in b)
         assert len(b)==600 and all(r["frame_us"]==33334 for r in b)
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            scheduler(b)
+        assert "100.00% over 599" in out.getvalue()
+        assert "CPU1 system idle estimate 50.00%, switches=599" in out.getvalue()
+        assert "migrations=599" in out.getvalue() and "{2: 599}" in out.getvalue()
         print("PASS: exact exclusive times, nested scopes, pause exclusion, dispatch, audio, manual and automatic export")
 if __name__=="__main__":
     main()

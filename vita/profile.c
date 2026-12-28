@@ -28,6 +28,10 @@ typedef struct {
     uint32_t tris, sprites, workers, width, height, upload_bytes, upload_calls;
     uint32_t asset_bytes, asset_calls, worker_us, audio_missing, vram_total, vram_free;
     uint32_t main_run_lo, main_run_valid, vblank, flux_valid;
+    uint32_t delay_calls, delay_request, delay_elapsed;
+    uint32_t tick, affinity, migrations, preempts, interrupts, releases;
+    int core, prev_core;
+    uint32_t system_valid, active_mask, idle_lo[3], switches[3];
     unsigned vertices[2], zero_calls, pickup_hits, gpu_tris, lum_tris, affine_calls, vertex_reuses, fast_tris;
     int cpu_mhz, gpu_mhz, bus_mhz, xbar_mhz;
     VglFrameProfile flux;
@@ -38,7 +42,7 @@ static BbvFrame rows[CAPACITY], cur;
 unsigned bbv_vertex_counts[2], bbv_zero_calls;
 unsigned bbv_pickup_hits,bbv_gpu_tris,bbv_lum_tris,bbv_affine_calls,bbv_vertex_reuses,bbv_fast_tris;
 static Hot hot[HOT_SIZE];
-static uint32_t lost, samples, stride, count, epoch, phase;
+static uint32_t capture_tick, lost, samples, stride, count, epoch, phase;
 static uint64_t last, frame_start, swap_tick;
 static char status[68] = "PROFILE: L+R+SELECT";
 static int requested, paused;
@@ -47,6 +51,16 @@ static atomic_uint audio_missing;
 static unsigned audio_previous;
 int bbv_prof_active;
 static uint64_t now_us(void) { return sceKernelGetProcessTimeWide(); }
+/* Delays are already part of their enclosing wall scope. Track the
+ * explicit sleep requests separately, without double charging the phase. */
+void bbv_prof_delay(uint32_t us) {
+    if (!bbv_prof_active) { sceKernelDelayThread(us); return; }
+    uint64_t before=now_us();
+    sceKernelDelayThread(us);
+    cur.delay_calls++;
+    cur.delay_request+=us;
+    cur.delay_elapsed+=(uint32_t)(now_us()-before);
+}
 static void accrue(uint64_t now) {
     if (now >= last) {
         uint64_t dt = now - last;
@@ -89,7 +103,7 @@ void bbv_prof_dispatch(uint32_t address) {
 }
 static void start(void) {
     memset(hot,0,sizeof hot); memset(&cur,0,sizeof cur); bbv_vertex_counts[0]=bbv_vertex_counts[1]=bbv_zero_calls=bbv_pickup_hits=bbv_gpu_tris=bbv_lum_tris=bbv_affine_calls=bbv_vertex_reuses=bbv_fast_tris=0;
-    count=lost=samples=stride=0;
+    capture_tick=count=lost=samples=stride=0;
     if (++epoch == 0) ++epoch;
     phase=BBV_OTHER; paused=0;
     audio_previous=atomic_load(&audio_missing);
@@ -111,21 +125,29 @@ static void export_capture(void) {
     snprintf(tmp,sizeof tmp,"%s.tmp",path);
     FILE *f=fopen(tmp,"w");
     if (!f) { strcpy(status,"PROFILE: WRITE ERROR"); return; }
-    fprintf(f,"# BBV profile 1, build=0.15-wave1, frames=%u, dispatch_stride=%u, dropped_samples=%u, total_samples=%u\n",count,SAMPLE_STRIDE,lost,samples);
+    fprintf(f,"# BBV profile 1, build=0.16-wave1, frames=%u, dispatch_stride=%u, dropped_samples=%u, total_samples=%u\n",count,SAMPLE_STRIDE,lost,samples);
     fprintf(f,"frame,level,scene,gameplay,fps_mode,frame_us,telemetry_us");
     for (unsigned p=0;p<BBV_PHASES;p++) fprintf(f,",%s_us",phase_name[p]);
-    fprintf(f,",tris,sprites,workers,width,height,heap_bytes,upload_calls,upload_bytes,asset_calls,asset_bytes,worker_sum_us,audio_missing_samples,vram_total,vram_free,main_run_clocks_low,main_run_valid,vblank,flux_valid,flux_interval_us,draw_calls,indices,layout_hits,layout_misses,skipped_programs,skipped_textures,skipped_streams,shader_compiles,vertices_fast,vertices_fallback,zero_calls,cpu_mhz,gpu_mhz,bus_mhz,xbar_mhz,pickup_hits,gpu_tris,lum_tris,affine_calls,vertex_reuses,fast_tris\n");
+    fprintf(f,",tris,sprites,workers,width,height,heap_bytes,upload_calls,upload_bytes,asset_calls,asset_bytes,worker_sum_us,audio_missing_samples,vram_total,vram_free,main_run_clocks_low,main_run_valid,vblank,flux_valid,flux_interval_us,draw_calls,indices,layout_hits,layout_misses,skipped_programs,skipped_textures,skipped_streams,shader_compiles,vertices_fast,vertices_fallback,zero_calls,cpu_mhz,gpu_mhz,bus_mhz,xbar_mhz,pickup_hits,gpu_tris,lum_tris,affine_calls,vertex_reuses,fast_tris");
+    fprintf(f,",capture_tick,main_core,previous_core,affinity_mask,main_migrations,main_preempts,main_interrupts,main_releases,system_valid,active_cpu_mask");
+    for (int c=0;c<3;c++) fprintf(f,",cpu%d_idle_low,cpu%d_switches",c,c);
+    fprintf(f,",sleep_calls,sleep_request_us,sleep_elapsed_us\n");
     for (unsigned i=0;i<count;i++) {
         const BbvFrame *r=&rows[i]; const VglFrameProfile *v=&r->flux;
         fprintf(f,"%u,%s,%08x,%u,%u,%u,%u",i+1,r->level,r->scene,r->gameplay,r->mode,r->frame_us,r->telemetry_us);
         for (unsigned p=0;p<BBV_PHASES;p++) fprintf(f,",%u",r->phase[p]);
-        fprintf(f,",%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u\n",
+        fprintf(f,",%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u",
           r->tris,r->sprites,r->workers,r->width,r->height,r->heap,r->upload_calls,r->upload_bytes,
           r->asset_calls,r->asset_bytes,r->worker_us,r->audio_missing,r->vram_total,r->vram_free,
           r->main_run_lo,r->main_run_valid,r->vblank,r->flux_valid,v->interval_us,v->draw_calls,v->indices,
           v->layout_hits,v->layout_misses,v->skipped_programs,v->skipped_textures,v->skipped_streams,v->shader_compiles,r->vertices[1],r->vertices[0],
           r->zero_calls,r->cpu_mhz,r->gpu_mhz,r->bus_mhz,r->xbar_mhz,
           r->pickup_hits,r->gpu_tris,r->lum_tris,r->affine_calls,r->vertex_reuses,r->fast_tris);
+        fprintf(f,",%u,%d,%d,%u,%u,%u,%u,%u,%u,%u",r->tick,r->core,r->prev_core,
+                r->affinity,r->migrations,r->preempts,r->interrupts,r->releases,
+                r->system_valid,r->active_mask);
+        for (int c=0;c<3;c++) fprintf(f,",%u,%u",r->idle_lo[c],r->switches[c]);
+        fprintf(f,",%u,%u,%u\n",r->delay_calls,r->delay_request,r->delay_elapsed);
     }
     fprintf(f,"# dispatch samples (not function CPU time; direct calls are invisible)\npc,samples\n");
     for (unsigned i=0;i<HOT_SIZE;i++) if (hot[i].count) fprintf(f,"%08x,%u\n",hot[i].pc,hot[i].count);
@@ -137,6 +159,7 @@ void bbv_prof_frame(uint32_t scene,int gameplay,unsigned mode,uint32_t heap,
                    uint32_t tris,uint32_t sprites,unsigned workers,unsigned width,unsigned height) {
     if (bbv_prof_active) {
         uint64_t t=now_us(); accrue(t);
+        cur.tick=++capture_tick; /* A gap marks a skipped pause or suspend. */
         if (!paused && t-swap_tick<=UINT32_MAX) {
             cur.frame_us=(uint32_t)(t-swap_tick);
             cur.telemetry_us=(uint32_t)(frame_start-swap_tick);
@@ -147,6 +170,22 @@ void bbv_prof_frame(uint32_t scene,int gameplay,unsigned mode,uint32_t heap,
             SceKernelThreadInfo info={0}; info.size=sizeof info;
             if (sceKernelGetThreadInfo(sceKernelGetThreadId(),&info)==0) {
                 cur.main_run_lo=(uint32_t)info.runClocks; cur.main_run_valid=1;
+                cur.core=info.currentCpuId; cur.prev_core=info.lastExecutedCpuId;
+                cur.affinity=info.currentCpuAffinityMask;
+                cur.migrations=info.changeCpuCount;
+                cur.preempts=info.threadPreemptCount;
+                cur.interrupts=info.intrPreemptCount;
+                cur.releases=info.threadReleaseCount;
+            }
+            SceKernelSystemInfo system_info={0};
+            system_info.size=sizeof system_info;
+            if (sceKernelGetSystemInfo(&system_info)==0) {
+                cur.system_valid=1;
+                cur.active_mask=system_info.activeCpuMask;
+                for (int c=0;c<3;c++) {
+                    cur.idle_lo[c]=(uint32_t)system_info.cpuInfo[c].idleClock;
+                    cur.switches[c]=system_info.cpuInfo[c].threadSwitchCount;
+                }
             }
             cur.vblank=(uint32_t)sceDisplayGetVcount();
             cur.flux_valid=vglGetFrameProfile(&cur.flux);
