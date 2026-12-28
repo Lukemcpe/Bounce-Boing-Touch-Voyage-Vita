@@ -149,6 +149,20 @@ def print_group(label, rows):
     print(f"  >33.33ms: {sum(t>33334 for t in times)}/{len(times)}; "
           f">16.67ms: {sum(t>16667 for t in times)}/{len(times)}")
     scheduler(rows)
+    if "batched_calls" in rows[0]:
+        batched=sum(r["batched_calls"] for r in rows)
+        zero=sum(r["zero_calls"] for r in rows)
+        jobs=sum(r["job_vertices"] for r in rows)
+        vertices=sum(r["fast_tris"] for r in rows)*3
+        print(f"  D2914 batched {batched}/{zero}, native vector calls/frame "
+              f"{statistics.mean(r['vector_calls'] for r in rows):.1f}")
+        print(f"  Worker vertices {jobs}/{vertices} fast textured vertices, "
+              f"{sum(bool(r['job_vertices']) for r in rows)} frames with geometry jobs")
+        top=sorted(rows,key=lambda r:r["scene_longest_us"],reverse=True)[:3]
+        for r in top:
+            target=f"call 0x{r['scene_target']:08X}" if r['scene_target'] else "outside tagged calls"
+            print(f"  29D5C longest exclusive interval #{r['frame']}: "
+                  f"{r['scene_longest_us']/1000:.3f} ms ({target})")
     if "zero_calls" in rows[0]:
         print(f"  D2914 fast calls/frame: {statistics.mean(r['zero_calls'] for r in rows):.1f}")
         clocks = Counter(tuple(r[k+"_mhz"] for k in ("cpu","gpu","bus","xbar"))

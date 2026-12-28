@@ -127,3 +127,34 @@ ENTRY(000781AC,91)
     c->r[14]=0x781a4;
     finish(c,ret,91);
 }
+
+/* D2D28 / D2D84 compute a three-component difference / sum. Preserve
+ * the guest's stack scratch, saved registers and final link register. */
+static inline int bbv_vector3(Context *c, int add) {
+    uint32_t sp=c->r[13]-40, ret=c->r[14];
+    if (c->depth>=RECOMP_DEPTH_LIMIT || c->exit) return 0;
+    for (int i=0;i<3;i++)
+        if (sp-c->r[i]<12 || c->r[i]-sp<40) return 0;
+    const uint8_t *a=mem_read_span(c,c->r[1],12), *b=mem_read_span(c,c->r[2],12);
+    uint8_t *d=mem_write_span(c,c->r[0],12), *stack=mem_write_span(c,sp,40);
+    if (!a || !b || !d || !stack || stack!=mem_read_span(c,sp,40)) return 0;
+#ifdef NGA_PROFILE
+    extern unsigned bbv_vector_calls;
+    ++bbv_vector_calls;
+#endif
+    float x[3],y[3],z[3];
+    memcpy(x,a,12); memcpy(y,b,12);
+    for (int i=0;i<3;i++) z[i]=add ? x[i]+y[i] : x[i]-y[i];
+    memcpy(stack+16,c->r+4,20); store32(stack+36,ret);
+    memcpy(stack+4,z,12); memcpy(d,z,12);
+    c->r[0]=sp+4; memcpy(c->r+1,z,12);
+    c->r[14]=add?0xd2dc4u:0xd2d68u;
+    finish(c,ret,26);
+    return 1;
+}
+ENTRY(000D2D28,26)
+    if (!bbv_vector3(c,0)) __real_f_000D2D28(c);
+}
+ENTRY(000D2D84,26)
+    if (!bbv_vector3(c,1)) __real_f_000D2D84(c);
+}

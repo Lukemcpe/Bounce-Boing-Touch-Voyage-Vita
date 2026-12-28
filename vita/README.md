@@ -81,6 +81,61 @@ bash vita/tools/test_vita_menu.sh
 bash vita/tools/test_vita_math.sh
 ```
 
+## 0.18 · Wave 1 · Scene updates and geometry
+
+Build with `PROFILE=1 bash vita/build.sh` for the new counters. Leave
+`BBV_AFFINITY_TEST` unset. In the 0.17 Skybean 2 test, pinning the main
+thread to CPU0 eliminated migration but did not improve frame time.
+The default mask is unchanged.
+
+* 29F98 skips runs of D2914 callbacks after checking each live function
+  pointer. Every skipped iteration consumes 17 guest budget units and
+  one pump tick. Runs stop before a pump boundary, another target or the
+  final iteration. The generated loop handles the remainder. A changed
+  block signature disables batching. Set `BBV_SCENE=0` for scalar dispatch.
+* D2D28 and D2D84 use native three-component subtraction and addition.
+  Partial budgets, unusual mappings and stack overlap use generated code.
+* An NRenderer call often contains only one triangle. After 36 vertices in
+  the current GL batch, eligible triangles snapshot UV and lighting data
+  into their existing vertex slots. A contiguous suffix of at least 96
+  pending vertices can run on one worker during GL state setup. Two workers
+  can share 192 or more. The render thread joins them before providing data
+  to GL. The workers never retain guest addresses for geometry. Small or
+  mixed runs and failed posts finish locally. Use `BBV_GEOMETRY_JOBS=0`
+  to disable deferred conversion.
+* The GPU projection path adds the signed depth offset to view depth
+  before clamping. The CPU still decides pupil bias and guest visibility.
+  Set `BBV_GPU_BIAS=0` for CPU addition. Verify pupils, cutout geometry,
+  overlapping surfaces, HUD and the death overlay on device.
+
+Record 600 frames after the camera settles on Skybean 2 in 60 FPS mode
+with L + R + SELECT. Repeat while playing Touch 1. Compare the same
+routes and clock settings. The analyzer reads old and new captures.
+
+* `batched_calls` is part of `zero_calls`. `vector_calls` counts native
+  vector shortcuts. `job_vertices` counts worker vertices within the
+  fast textured path. Worker and wait timers include both job types.
+* `scene_longest_us` is the largest single uninterrupted interval charged
+  to the exclusive 29D5C timer. `scene_target` identifies a tagged
+  direct call during that interval, or zero outside those calls. A gap
+  can include preemption. The interval is already in the phase total.
+
+Run host checks after generating portable C and building host objects.
+
+```sh
+python3 vita/tools/test_wave18.py
+bash vita/tools/test_vita_math.sh
+python3 vita/tools/test_vita_profile.py
+bash vita/tools/bench_scene.sh
+```
+
+The scene benchmark compares the generated loop with identical zero-return
+targets and synthetic input, checking the final guest context and pump count.
+Whole-level host timings varied between runs. With GL disabled the new
+CPU paths matched the previous guest budgets, triangle counts, heap cursor
+and save bytes over 360 scripted gameplay ticks at 20 level starts. Real
+Vita frame times and the FluxGL shader still need a hardware check.
+
 ## 0.17 · Wave 1 · CPU affinity experiment
 
 The ordinary Profile and release builds keep the original scheduling policy.

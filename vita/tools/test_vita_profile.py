@@ -78,7 +78,11 @@ int main(void) {
     bbv_prof_asset("skybean_level01.hgr",100);
     bbv_prof_request(); frame(); assert(bbv_prof_active);
     extern unsigned bbv_zero_calls; bbv_zero_calls=1234;
-    tick+=10;
+    extern unsigned bbv_batched_calls,bbv_vector_calls,bbv_job_vertices;
+    bbv_batched_calls=1100; bbv_vector_calls=73; bbv_job_vertices=96;
+    { BBV_SCOPE(BBV_29D5C);
+        BBV_SCENE_MARK(0x64dd0); tick+=9; BBV_SCENE_MARK(0); tick+=1;
+    }
     { BBV_SCOPE(BBV_GEOMETRY); tick+=20;
       { BBV_SCOPE(BBV_TEXTURE); tick+=30; }
       tick+=40; }
@@ -113,7 +117,10 @@ def main():
         assert len(a)==2 and a[0]["frame_us"]==150 and a[1]["frame_us"]==100
         assert [r["zero_calls"] for r in a]==[1234,0]
         assert not any(r["cpu_mhz"] or r["gpu_mhz"] for r in a)
-        assert a[0]["geometry_us"]==60 and a[0]["texture_us"]==30 and a[0]["guest_other_us"]==60
+        assert a[0]["geometry_us"]==60 and a[0]["texture_us"]==30 and a[0]["guest_other_us"]==50
+        assert a[0]["scene_longest_us"]==9 and a[0]["scene_target"]==0x64dd0
+        for k,v in (("batched_calls",1100),("vector_calls",73),("job_vertices",96)):
+            assert a[0][k]==v and a[1][k]==0
         assert a[0]["vertex_reuses"]==78 and a[0]["fast_tris"]==39
         assert a[0]["upload_bytes"]==64 and a[0]["audio_missing_samples"]==3 and a[0]["worker_sum_us"]==20
         assert a[0]["level"]=="skybean_level01.hgr" and hot[0x11012344]==1

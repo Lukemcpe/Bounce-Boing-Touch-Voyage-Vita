@@ -23,6 +23,8 @@ void bbv_prof_workers(uint32_t us);
 void bbv_prof_audio(unsigned missing);
 void bbv_prof_delay(uint32_t us);
 void bbv_prof_request(void);
+void bbv_scene_mark(uint32_t pc);
+#define BBV_SCENE_MARK(pc) do { if (bbv_prof_active) bbv_scene_mark(pc); } while (0)
 int bbv_prof_should_tick(void);
 const char *bbv_prof_status(void);
 void bbv_prof_pause(void);
@@ -37,6 +39,7 @@ void bbv_prof_frame(uint32_t scene, int gameplay, unsigned fps_mode,
 #define BBV_AUDIO_MISSING(n) bbv_prof_audio(n)
 #define BBV_PAUSE() bbv_prof_pause()
 #else
+#define BBV_SCENE_MARK(pc) ((void)0)
 #define BBV_SCOPE(phase) ((void)0)
 #define BBV_DISPATCH(a) ((void)0)
 #define BBV_ASSET_READ(a,b) ((void)0)

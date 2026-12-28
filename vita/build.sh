@@ -43,6 +43,7 @@ fi
 if [[ ${BBV_STREAM:-1} != 1 ]]; then
     direct_flags+=(-DBBV_NO_STREAM_REPLACE)
 fi
+if [[ ${BBV_SCENE:-1} != 1 ]]; then direct_flags+=(-DBBV_SCALAR_SCENE); fi
 profile_flags=()
 profile_src=()
 if [[ ${BBV_AFFINITY_TEST:-0} == 1 && ${PROFILE:-0} != 1 ]]; then
@@ -56,7 +57,7 @@ if [[ ${PROFILE:-0} == 1 ]]; then
 fi
 # Cache private ARM units separately for each build mode. Shared sources,
 # generated desktop C and ordinary objects remain usable without Vita flags.
-private="$out/arm-p${PROFILE:-0}-d${BBV_DIRECT:-1}-r${BBV_REUSE:-0}"
+private="$out/arm-p${PROFILE:-0}-d${BBV_DIRECT:-1}-r${BBV_REUSE:-0}-s${BBV_SCENE:-1}"
 mkdir -p "$private"
 private_jobs=()
 private_fresh() {
@@ -137,6 +138,8 @@ fi
 if [[ ${BBV_AFFINITY_TEST:-0} == 1 ]]; then
     profile_flags+=(-DBBV_AFFINITY_TEST)
 fi
+if [[ ${BBV_GEOMETRY_JOBS:-1} == 1 ]]; then direct_flags+=(-DBBV_GEOMETRY_JOBS); fi
+if [[ ${BBV_GPU_BIAS:-1} == 1 ]]; then direct_flags+=(-DBBV_GPU_BIAS); fi
 for src in vita/{platform,audio,ngage,ru,fast_math}.c "$out/runtime/harness.c" "${profile_src[@]}"; do
     obj="$out/$(basename "${src%.c}").o"
     arm-vita-eabi-gcc -O2 -DNGA_RU "${direct_flags[@]}" "${profile_flags[@]}" "${flags[@]}" -Ivita -Ivita/include -Itools/armlift -I"$FLUXGL/source" \
@@ -151,7 +154,7 @@ if [[ ${TOUCH:-1} == 1 ]]; then
 fi
 wrap=()
 if [[ ${TOUCH:-1} == 1 ]]; then wrap+=(-Wl,--wrap=ng_read,--wrap=ng_raw_size); fi
-for fn in "${direct_ids[@]}" 000781AC 0007795C 000BE154 000D30FC 000CC4DC 000CC4F4 000CC4EC 000CC4FC 000CC50C; do
+for fn in "${direct_ids[@]}" 000D2D28 000D2D84 000781AC 0007795C 000BE154 000D30FC 000CC4DC 000CC4F4 000CC4EC 000CC4FC 000CC50C; do
     wrap+=("-Wl,--wrap=f_$fn")
 done
 arm-vita-eabi-gcc "${wrap[@]}" -Wl,-q,-T,vita/segments.ld "${flags[@]}" "${objects[@]}" \
@@ -163,9 +166,9 @@ arm-vita-eabi-size "$out/bounce.elf"
 arm-vita-eabi-strip --strip-debug "$out/bounce.elf"
 vita-elf-create "$out/bounce.elf" "$out/bounce.velf"
 vita-make-fself -c "$out/bounce.velf" "$out/eboot.bin"
-vita-mksfoex -s TITLE_ID=LKBB00001 -s APP_VER=00.17 "Bounce Boing Touch Voyage" "$out/param.sfo"
-vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.17.vpk"
-if [[ ${PROFILE:-0} == 1 ]]; then vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.17-Profile.vpk"; fi
+vita-mksfoex -s TITLE_ID=LKBB00001 -s APP_VER=00.18 "Bounce Boing Touch Voyage" "$out/param.sfo"
+vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.18.vpk"
+if [[ ${PROFILE:-0} == 1 ]]; then vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.18-Profile.vpk"; fi
 if [[ ${BBV_AFFINITY_TEST:-0} == 1 ]]; then vpk="${vpk%-Profile.vpk}-Affinity.vpk"; fi
 art=()
 art_dir="${VITA_ART_DIR:-vita/sce_sys}"
@@ -219,7 +222,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
         for path, dims in images.items():
             if struct.unpack(">IIBB", z.read(path)[16:26]) != (*dims, 8, 3):
                 raise SystemExit("Unexpected indexed PNG header: "+path)
-    if b"00.17" not in z.read("sce_sys/param.sfo"):
+    if b"00.18" not in z.read("sce_sys/param.sfo"):
         raise SystemExit("Unexpected version")
     if z.testzip() or {p.filename for p in z.infolist() if not p.is_dir()} != expected:
         raise SystemExit("Unexpected VPK contents")

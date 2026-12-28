@@ -1,5 +1,5 @@
 diff --git a/tools/armlift/harness.c b/tools/armlift/harness.c
-index 36abe12..743073e 100644
+index 36abe12..edd7854 100644
 --- a/tools/armlift/harness.c
 +++ b/tools/armlift/harness.c
 @@ -4,6 +4,13 @@
@@ -1104,7 +1104,7 @@ index 36abe12..743073e 100644
          case 397: imp->fast_code = fast_imp_tanf; break;
          case 402: imp->fast_code = fast_imp_toupper; break;
          default: break;
-@@ -7129,7 +7518,83 @@ static void resolve_fast_import(ImportInfo *imp) {
+@@ -7129,7 +7518,98 @@ static void resolve_fast_import(ImportInfo *imp) {
      }
  }
  
@@ -1132,6 +1132,21 @@ index 36abe12..743073e 100644
 + * Derive the real target from its guest slot. Retain the slow path for
 + * changed imports, instrumentation, partial budgets and exceptional LR. */
 +static int bbv_direct_ready;
++#include "zero_batch.h"
++unsigned bbv_batch_zeros(Context *ctx,uint32_t owner,uint32_t start,
++                         uint32_t end,int32_t budget) {
++    if (!bbv_direct_ready) return 0;
++    unsigned room=65535u-(nga_pump_counter&65535u);
++    unsigned n=bbv_zero_prefix(ctx,owner,start,end,budget,room);
++    nga_pump_counter+=n;
++#ifdef NGA_PROFILE
++    extern unsigned bbv_zero_calls,bbv_batched_calls;
++    bbv_zero_calls+=n;
++    bbv_batched_calls+=n;
++    if (bbv_prof_active) for (unsigned i=0;i<n;i++) bbv_prof_dispatch(0xd2914u);
++#endif
++    return n;
++}
 +/* Called only by the verified D2914 ARM call site. Leave every pump tick
 + * to normal dispatch so it sees a fully synchronized guest context. */
 +int bbv_try_zero_dispatch(void) {
@@ -1188,7 +1203,7 @@ index 36abe12..743073e 100644
      Harness *harness = (Harness *)ctx->user;
      static int fast_inited = 0, perf_tr = 0, nr_tr = 0, ev_tr = 0, lookup_tr = 0;
      static int throw_tr = 0, loopimp_tr = 0;
-@@ -7145,6 +7610,9 @@ static Code host_lookup(Context *ctx, uint32_t address) {
+@@ -7145,6 +7625,9 @@ static Code host_lookup(Context *ctx, uint32_t address) {
      int fast_ok = !lookup_tr && !perf_tr && !nr_tr && !throw_tr && !loopimp_tr &&
                    harness->hle && !harness->trace_imports && !harness->stop_on_import;
  
@@ -1198,7 +1213,7 @@ index 36abe12..743073e 100644
      if (UNLIKELY(ctx->r[14] == 0x000328F4u)) {
          /* Repurposed MI_MAIN_NGAGE (cmd=47) in Main Menu & Pause Menu -> open Port Settings overlay. */
          nga_menu_open = 1;
-@@ -7152,6 +7620,23 @@ static Code host_lookup(Context *ctx, uint32_t address) {
+@@ -7152,6 +7635,23 @@ static Code host_lookup(Context *ctx, uint32_t address) {
          return hle_ret_lr;
      }
      if (LIKELY(fast_ok)) {
@@ -1222,7 +1237,7 @@ index 36abe12..743073e 100644
          uint32_t ci = nga_fast_cache_idx(address);
          NgaFastCacheEntry *ce = &nga_fast_cache[ci];
          if (LIKELY(ce->addr == address && ce->code != NULL)) {
-@@ -7198,8 +7683,7 @@ static Code host_lookup(Context *ctx, uint32_t address) {
+@@ -7198,8 +7698,7 @@ static Code host_lookup(Context *ctx, uint32_t address) {
              p_ticks++;
              if (p_ticks == 1) fprintf(stderr, "PERF tick=1\n");
              if ((p_ticks % 25) == 0) {
@@ -1232,7 +1247,7 @@ index 36abe12..743073e 100644
                  if (p_t0) fprintf(stderr, "PERF tick=%u ms_per_25=%llu (%.1f fps) sim_ms=%.1f (%.2fx) nr_calls=%llu\n",
                      p_ticks, (unsigned long long)(now - p_t0), (now > p_t0) ? 25000.0 / (now - p_t0) : 0.0,
                      p_dt_sum * 1000.0, (now > p_t0) ? (p_dt_sum * 1000.0) / (double)(now - p_t0) : 0.0,
-@@ -7556,23 +8040,8 @@ static Code host_lookup(Context *ctx, uint32_t address) {
+@@ -7556,23 +8055,8 @@ static Code host_lookup(Context *ctx, uint32_t address) {
          }
          if (gles_persp_fix) return nga_smooth_camera_trampoline;
      }
@@ -1258,7 +1273,7 @@ index 36abe12..743073e 100644
      if (aligned == 0x0009B680u && gles_ready && ctx->r[1] >= 0x10000000u && ctx->r[1] < 0x30000000u) {
          uint32_t vp = ctx->r[1];
          uint32_t focal = guest_read32(vp + 24u);
-@@ -7679,10 +8148,16 @@ static Code host_lookup(Context *ctx, uint32_t address) {
+@@ -7679,10 +8163,16 @@ static Code host_lookup(Context *ctx, uint32_t address) {
                         0ull, /* Uncapped */
              };
              uint64_t step_ns = nga_realtime_clock() ? step_ns_tbl[nga_fps_mode] : 0ull;
@@ -1276,7 +1291,7 @@ index 36abe12..743073e 100644
                  now = nga_monotonic_ns();
                  if (now > nga_next_tick_ns + 100000000ull) nga_next_tick_ns = now;
                  nga_next_tick_ns += step_ns;
-@@ -7969,8 +8444,15 @@ static uint32_t number(const char *text) {
+@@ -7969,8 +8459,15 @@ static uint32_t number(const char *text) {
  }
  
  static uint8_t *read_file(const char *path, size_t *size) {
@@ -1292,7 +1307,7 @@ index 36abe12..743073e 100644
          fprintf(stderr, "could not open %s: %s\n", path, strerror(errno));
          exit(1);
      }
-@@ -7984,11 +8466,13 @@ static uint8_t *read_file(const char *path, size_t *size) {
+@@ -7984,11 +8481,13 @@ static uint8_t *read_file(const char *path, size_t *size) {
      fclose(file);
      *size = (size_t)length;
      return bytes;
@@ -1306,7 +1321,7 @@ index 36abe12..743073e 100644
          fprintf(stderr, "could not open %s: %s\n", path, strerror(errno));
          exit(1);
      }
-@@ -8012,6 +8496,7 @@ static void load_image(Harness *harness, const char *dir) {
+@@ -8012,6 +8511,7 @@ static void load_image(Harness *harness, const char *dir) {
      snprintf(path, sizeof(path), "%s/image.txt", dir);
      FILE *meta = fopen(path, "r");
      if (!meta) {
@@ -1314,7 +1329,7 @@ index 36abe12..743073e 100644
          fprintf(stderr, "could not open %s: %s\n", path, strerror(errno));
          exit(1);
      }
-@@ -8036,11 +8521,19 @@ static void load_image(Harness *harness, const char *dir) {
+@@ -8036,11 +8536,19 @@ static void load_image(Harness *harness, const char *dir) {
  
  static void load_nrenderer(Harness *harness) {
      nr_image = read_file("build/nrenderer-rebased.dll", &nr_image_size);
@@ -1335,7 +1350,7 @@ index 36abe12..743073e 100644
      const char *int_path = SDL_GetAndroidInternalStoragePath();
      if (int_path && int_path[0]) {
          nga_chdir(int_path);
-@@ -8076,12 +8569,41 @@ int main(int argc, char **argv) {
+@@ -8076,12 +8584,41 @@ int main(int argc, char **argv) {
          nga_setenv_nooverwrite("NGA_FIXED_TIME", "1");
      }
  #endif
@@ -1350,7 +1365,7 @@ index 36abe12..743073e 100644
 +    const char *dir = "app0:runtime/game";
 +    const char *error = ng_open(NGA_IMAGE, NGA_CACHE, nga_log_fp);
 +#else
-     const char *dir = "build/recomp/game";
++    const char *dir = "build/recomp/game";
 +    const char *error = ng_open("game.n-gage", "build/vita/game.cache", nga_log_fp);
 +#endif
 +    if (error) {
@@ -1368,7 +1383,7 @@ index 36abe12..743073e 100644
 +#endif
 +    nga_logf("N-Gage cache ready");
 +#else
-+    const char *dir = "build/recomp/game";
+     const char *dir = "build/recomp/game";
 +#endif
      uint32_t start = 0x5A240;
      uint32_t budget = 1000000;
@@ -1378,7 +1393,7 @@ index 36abe12..743073e 100644
      harness.trace_imports = 1;
      harness.stop_on_import = 1;
      if (argc <= 1) {
-@@ -8124,6 +8646,11 @@ int main(int argc, char **argv) {
+@@ -8124,6 +8661,11 @@ int main(int argc, char **argv) {
         so the file maps at base - 0x9C (header bytes land in an unused page
         below; code and pools land exactly where lifted code expects). */
      map_region(0x11000000u - 0x9Cu, nr_image, nr_image_size);

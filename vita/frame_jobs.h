@@ -1,6 +1,6 @@
 /* Two persistent workers plus the render thread. Never call GL, allocate
  * guest pages or run guest code on a worker. The producer stays inside
- * bbv_parallel until all writes to the output have completed. */
+ * the pixel pass or draw submission until all writes have completed. */
 #include <psp2/kernel/threadmgr.h>
 #include <stdatomic.h>
 typedef struct {
@@ -9,6 +9,9 @@ typedef struct {
     uint32_t addr, count, result;
 #ifdef NGA_PROFILE
     uint32_t elapsed_us;
+#endif
+#ifdef BBV_GEOMETRY_JOBS
+    GlesVert *vertices;
 #endif
     uint32_t *dst;
 } BbvJob;
@@ -85,7 +88,11 @@ static int bbv_worker(SceSize size, void *arg) {
         #ifdef NGA_PROFILE
         uint32_t start_us=sceKernelGetProcessTimeLow();
 #endif
-        j->result=bbv_span(j->addr,j->count,j->dst);
+#ifdef BBV_GEOMETRY_JOBS
+        if (j->vertices) bbv_finish_vertices(j->vertices,j->count);
+        else
+#endif
+            j->result=bbv_span(j->addr,j->count,j->dst);
 #ifdef NGA_PROFILE
         j->elapsed_us=sceKernelGetProcessTimeLow()-start_us;
 #endif
@@ -129,6 +136,25 @@ static void bbv_init_jobs(void) {
     nga_logf("GPU3 frame workers=%u + main",bbv_workers);
 }
 
+static int bbv_post(BbvJob *j) {
+    unsigned ticket=atomic_load(&j->posted)+1;
+    atomic_store_explicit(&j->posted,ticket?ticket:1,memory_order_release);
+    return sceKernelSignalSema(j->start,1)>=0;
+}
+
+static void bbv_join(BbvJob *j) {
+    unsigned ticket=atomic_load(&j->posted);
+    BBV_SCOPE(BBV_WORKER_WAIT);
+    do {
+        if (sceKernelWaitSema(j->done,1,NULL)<0) sceKernelDelayThread(10);
+    } while (atomic_load_explicit(&j->finished,memory_order_acquire)!=ticket);
+    BBV_WORKER_US(j->elapsed_us);
+}
+
+#ifdef BBV_GEOMETRY_JOBS
+#include "geometry_jobs.h"
+#endif
+
 /* dst=NULL checks for a completely empty 3D background. Nonempty
  * backgrounds still take the original compositing path. */
 static int bbv_parallel(uint32_t addr,uint32_t n,uint32_t *dst,uint32_t *result) {
@@ -146,22 +172,14 @@ static int bbv_parallel(uint32_t addr,uint32_t n,uint32_t *dst,uint32_t *result)
         j->addr=addr+2*chunk*i;
         j->count=chunk;
         j->dst=dst?dst+chunk*i:NULL;
-        unsigned ticket=atomic_load(&j->posted)+1;
-        atomic_store_explicit(&j->posted,ticket?ticket:1,memory_order_release);
-        if (sceKernelSignalSema(j->start,1)>=0) sent |= 1u<<i;
+        if (bbv_post(j)) sent|=1u<<i;
         else total+=bbv_span(j->addr,chunk,j->dst);
     }
     uint32_t begin=chunk*bbv_workers;
     total+=bbv_span(addr+2*begin,n-begin,dst?dst+begin:NULL);
     for (unsigned i=0; i<bbv_workers; ++i) if (sent&(1u<<i)) {
         BbvJob *j=bbv_jobs+i;
-        unsigned ticket=atomic_load(&j->posted);
-        { BBV_SCOPE(BBV_WORKER_WAIT);
-        do {
-            if (sceKernelWaitSema(j->done,1,NULL)<0) sceKernelDelayThread(10);
-        } while (atomic_load_explicit(&j->finished,memory_order_acquire)!=ticket);
-        }
-        BBV_WORKER_US(j->elapsed_us);
+        bbv_join(j);
         total+=j->result;
     }
     *result=total;
