@@ -176,6 +176,54 @@ def report_sweep(rows):
               f"worker faster in {sum(x<0 for x in delta)}/{len(pairs)} pairs")
 
 
+def draw_pairs(rows):
+    """Require complete ABBA blocks after warm-up and comparable workloads."""
+    by_tick={r["capture_tick"]:r for r in rows if r.get("draw_trial") in (1,2)}
+    pairs=[]
+    for tick in sorted(by_tick):
+        if tick<=32 or (tick-1)%4:
+            continue
+        block=[by_tick.get(tick+i) for i in range(4)]
+        if None in block or [r["draw_trial"] for r in block]!=[1,2,2,1]:
+            continue
+        if any(len({r[k] for r in block})!=1 for k in
+               ("level","scene","gameplay","fps_mode","width","height","workers")):
+            continue
+        # Skip loading, shader compilation and invalid snapshots. Never
+        # filter on time or on the number of experimental-path hits.
+        if any(r["asset_calls"] or r["shader_compiles"] or not r["flux_valid"]
+               or r["fast_tris"]<30 for r in block):
+            continue
+        if any(max(v)-min(v)>max(1,.1*max(v)) for v in
+               ([r[k] for r in block] for k in ("tris","fast_tris","draw_calls"))):
+            continue
+        pairs.extend(((block[0],block[1]),(block[3],block[2])))
+    return pairs
+
+
+def report_draw(rows):
+    if not any(r.get("draw_trial") for r in rows):
+        return
+    pairs=draw_pairs(rows)
+    print(f"  Draw setup ABBA after 32 warm-up ticks: {len(pairs)} matched pairs")
+    if not pairs:
+        print("    No complete comparable blocks")
+        return
+    med=statistics.median
+    hits=sum(b["draw_hits"] for _,b in pairs)
+    eligible=sum(b["fast_tris"] for _,b in pairs)
+    print(f"    Reused {hits}/{eligible} textured submissions ({100*hits/eligible:.1f}%)")
+    for name,metric in (("Geometry + texture",lambda r:r["geometry_us"]+r["texture_us"]),
+                        ("Frame",lambda r:r["frame_us"])):
+        a,b=([metric(pair[i])/1000 for pair in pairs] for i in (0,1))
+        delta=[y-x for x,y in zip(a,b)]
+        print(f"    {name} A/B median {med(a):.3f}/{med(b):.3f} ms, "
+              f"P95 {percentile(a,.95):.3f}/{percentile(b,.95):.3f} ms, "
+              f"paired B-A {med(delta):+.3f} ms, B faster {sum(d<0 for d in delta)}/{len(delta)}")
+    if len(pairs)<50 or not hits:
+        print("    Insufficient comparable work for a conclusion")
+
+
 def print_group(label, rows):
     times = [r["frame_us"] for r in rows]
     avg = statistics.mean(times)
@@ -289,6 +337,7 @@ def main():
             groups[(r["level"],r["gameplay"],r["scene"],r["fps_mode"],r["width"],r["height"])].append(r)
         for k, v in groups.items():
             name, game, scene, mode,w,h=k
+            report_draw(v)
             print_group(f"{name} {'gameplay' if game else 'other'} scene={scene} mode={mode} {w}x{h}",v)
         print("\nHot sampled dispatch targets (frequency only, direct calls invisible):")
         for pc, n in hot.most_common(25): print(f"  0x{pc:08X} {n}")

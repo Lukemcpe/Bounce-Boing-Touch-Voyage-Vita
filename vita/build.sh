@@ -143,6 +143,7 @@ fi
 if [[ ${BBV_AFFINITY_TEST:-0} == 1 ]]; then
     profile_flags+=(-DBBV_AFFINITY_TEST)
 fi
+if [[ ${BBV_DRAW_RUN:-1} != 1 ]]; then direct_flags+=(-DBBV_NO_DRAW_RUN); fi
 if [[ ${BBV_GEOMETRY_JOBS:-1} == 1 ]]; then direct_flags+=(-DBBV_GEOMETRY_JOBS); fi
 if [[ ${BBV_MESH:-1} == 1 ]]; then direct_flags+=(-DBBV_MESH); fi
 if [[ ${BBV_DOT:-1} == 1 ]]; then direct_ids+=(000D1A7C 000D1AC8); direct_flags+=(-DBBV_DOT); fi
@@ -176,9 +177,9 @@ arm-vita-eabi-size "$out/bounce.elf"
 arm-vita-eabi-strip --strip-debug "$out/bounce.elf"
 vita-elf-create "$out/bounce.elf" "$out/bounce.velf"
 vita-make-fself -c "$out/bounce.velf" "$out/eboot.bin"
-vita-mksfoex -s TITLE_ID=LKBB00001 -s APP_VER=00.22 "Bounce Boing Touch Voyage" "$out/param.sfo"
-vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.22.vpk"
-if [[ ${PROFILE:-0} == 1 ]]; then vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.22-Profile.vpk"; fi
+vita-mksfoex -s TITLE_ID=LKBB00001 -s APP_VER=00.23 "Bounce Boing Touch Voyage" "$out/param.sfo"
+vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.23.vpk"
+if [[ ${PROFILE:-0} == 1 ]]; then vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.23-Profile.vpk"; fi
 if [[ ${BBV_AFFINITY_TEST:-0} == 1 ]]; then vpk="${vpk%-Profile.vpk}-Affinity.vpk"; fi
 art=()
 art_dir="${VITA_ART_DIR:-vita/sce_sys}"
@@ -234,7 +235,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
         for path, dims in images.items():
             if struct.unpack(">IIBB", z.read(path)[16:26]) != (*dims, 8, 3):
                 raise SystemExit("Unexpected indexed PNG header: "+path)
-    if b"00.22" not in z.read("sce_sys/param.sfo"):
+    if b"00.23" not in z.read("sce_sys/param.sfo"):
         raise SystemExit("Unexpected version")
     if z.testzip() or {p.filename for p in z.infolist() if not p.is_dir()} != expected:
         raise SystemExit("Unexpected VPK contents")

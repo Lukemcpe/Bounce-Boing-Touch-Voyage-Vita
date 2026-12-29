@@ -82,6 +82,74 @@ bash vita/tools/test_vita_menu.sh
 bash vita/tools/test_vita_math.sh
 ```
 
+## 0.23 · Wave 2 consecutive textured triangles
+
+The Vita renderer now reuses the setup of the previous textured triangle
+in an open batch. The fast path requires an unchanged 72-byte renderer
+descriptor, active texture and filter, frame stamp, viewport, camera,
+perspective mode and depth bias. It reloads the vertex indices, vertex data
+and object offsets every time. A changed input, unsuitable projection,
+page boundary or full batch returns to the previous path. Both paths keep
+guest counters, texture LRU, vertex order, UVs and worker queue order.
+The Release build uses the new path and retains the 30 FPS default.
+Build with `BBV_DRAW_RUN=0 bash vita/build.sh` to disable this shortcut.
+
+### Device comparison
+
+Install the Profile package and use Custom, 960×544 and 60 FPS for the
+measurement. Keep the CPU/GPU clocks and save fixed. Start with a still
+camera on Skybean 2. Tap L + R + SELECT once and wait for 600 frames.
+Repeat while moving on Touch 1. Check signs, pupils, texture transitions,
+clipped triangles and the camera in both campaigns. Analyze the CSV with
+`python3 vita/tools/analyze_vita_profile.py path/to/profile-0001.csv`.
+
+The default Profile build warms up for 32 ticks and then tests adjacent
+frames in ABBA order. A (draw_trial=1) uses the previous setup. B (=2)
+enables reuse. The draw_hits count includes successful reuse only. The
+controller, camera and game keep running. No profile recording means the
+new path stays enabled. The affinity and collision experiments disable
+this trial to avoid changing two variables at once.
+
+The analyzer rejects incomplete blocks, scene or mode changes, uploads
+from game asset reads, shader compilation, invalid driver samples,
+fewer than 30 fast triangles and over 10% variation in triangle or draw
+counts (with one count tolerance). It reports full frame time separately
+from geometry plus texture time, whose profiling scopes are exclusive.
+Both paths retain an equivalent texture timing interval. Check repeated
+runs for lower median and stable P95. Disable the shortcut on a visual
+difference or a reproducible regression. The mixed Profile FPS alone
+cannot measure the full Release gain.
+
+### Checks and limits
+
+- On the 0.21 Skybean 2 recording, excluding 30 warm-up frames gave
+  570 samples, median 28.750 ms and P95 32.891 ms. Median worker wait was
+  0.149 ms. Repeated renderer state was a more frequent target.
+- `python3 vita/tools/test_draw_run.py` compares the staged submitter with
+  reuse disabled and enabled. The test mocks GL and the texture miss path.
+  It checks the exact vertex stream, view, state, LRU, counts, fallback
+  and pending work. It includes 25,000 synthetic submissions and 25,000
+  with mutations such as camera or filter changes and page crossings.
+- Local host replays also supplied the first 25,000 eligible single
+  triangles per level. Each record contained the tick, 18 little-endian
+  words starting at NRenderer+4 and three eight-word indirect vertices.
+  Camera inputs were controlled by the test. Files stay local. Use
+  `python3 vita/tools/test_draw_run.py local-records.bin bench` to time
+  208 batches with GCC 14.2, -O2 and FP contraction off. Each batch
+  repeats the inputs eight times. Discard the first eight batches to
+  leave 100 adjacent pairs per level.
+
+| Host workload | Reused / 25,000 | A/B median ms per 200k inputs | A/B P95 ms | B faster |
+|---|---:|---:|---:|---:|
+| Skybean 2 | 23,846 | 15.046 / 9.018 | 20.408 / 15.170 | 88/100 |
+| Touch 1 | 23,249 | 19.478 / 12.104 | 26.871 / 20.700 | 94/100 |
+| Hypno 2 | 23,152 | 16.597 / 11.104 | 21.987 / 16.339 | 94/100 |
+
+Both ARM packages built with VitaSDK GCC 15.2 and FluxGL 1.2 beta-test.
+The reuse record takes 152 bytes in the ARM ELF. The host results cover
+CPU preparation on selected submissions. Actual Vita FPS, visual output
+and frame pacing require hardware checks.
+
 ## 0.22 · Wave 2 scene and particle work
 
 Build the two packages in sequence. The same title ID (LKBB00001) lets
@@ -109,12 +177,12 @@ package contents. Only eboot.bin should differ. Single builds still use
   `state_hits` counts. Repeat on Touch 1. Check the first effect, clipped
   geometry, scene transitions, the settings menu and audio on hardware.
 - To share an update that uses an existing local installation package,
-  run `python3 vita/tools/pack_pair.py build/vita/BBV-Vita/*0.22-Release.vpk bbv22.pyz`.
+  run `python3 vita/tools/pack_pair.py build/vita/BBV-Vita/*0.23-Release.vpk bbv23.pyz`.
   Run the resulting file with Python 3 in the repository root. It searches
   beside itself and in the build directories, or accepts a source VPK as
   its argument. It checks sizes and SHA-256 before reusing any resources.
-  Packages assembled from the 0.20 and 0.21 Profile builds matched all
-  17 entries of each 0.22 VitaSDK build. The updater creates BBV-Vita
+  Packages assembled from the 0.20, 0.21 and 0.22 Profile builds matched
+  all 17 entries of each 0.23 VitaSDK build. The updater creates BBV-Vita
   beside itself and keeps existing packages with different contents intact.
 
 ### What changed

@@ -36,6 +36,7 @@ typedef struct {
     uint32_t tick, affinity, migrations, preempts, interrupts, releases;
     int core, prev_core, trial;
     unsigned collision_us,collision_n,collision_peak,sweep[5];
+    unsigned draw_trial, draw_hits;
     unsigned triangle_batches,material_pairs,state_hits;
     unsigned other_gap,other_from,other_to,sweep_trial;
     unsigned dots,mesh_sent,mesh_uses,ortho;
@@ -53,6 +54,7 @@ unsigned bbv_dot_calls,bbv_mesh_sent,bbv_mesh_uses,bbv_ortho_calls;
 unsigned bbv_batched_calls,bbv_job_vertices,bbv_vector_calls;
 unsigned bbv_sweep_stats[5],bbv_sweep_trial;
 static uint32_t scene_tag,other_tag;
+unsigned bbv_draw_trial, bbv_draw_hits;
 unsigned bbv_triangle_batches,bbv_material_pairs,bbv_state_hits;
 unsigned bbv_pickup_hits,bbv_gpu_tris,bbv_lum_tris,bbv_affine_calls,bbv_vertex_reuses,bbv_fast_tris;
 static Hot hot[HOT_SIZE];
@@ -158,6 +160,14 @@ void bbv_prof_dispatch(uint32_t address) {
 }
 static void reset_frame(void) {
     memset(&cur,0,sizeof cur);
+    bbv_draw_hits=0;
+#if !defined(BBV_NO_DRAW_RUN) && !defined(BBV_AFFINITY_TEST) && !defined(BBV_COLLISION_JOBS)
+    /* Warm up the first 32 ticks. Alternate the order of adjacent pairs
+     * and keep the tick index when a pause removes a sample. */
+    unsigned pos=capture_tick&3;
+    bbv_draw_trial=capture_tick<32 ? 0 : (pos==1 || pos==2 ? 2 : 1);
+    cur.draw_trial=bbv_draw_trial;
+#endif
     memset(bbv_sweep_stats,0,sizeof bbv_sweep_stats);
 #if defined(BBV_COLLISION_JOBS) && !defined(BBV_AFFINITY_TEST)
     /* ABBA on adjacent ticks. A skipped pause is visible in the CSV. */
@@ -200,13 +210,13 @@ static void export_capture(void) {
     snprintf(tmp,sizeof tmp,"%s.tmp",path);
     FILE *f=fopen(tmp,"w");
     if (!f) { status = BBV_CAPTURE_ERROR; return; }
-    fprintf(f,"# BBV profile 1, build=0.22-wave2, frames=%u, dispatch_stride=%u, dropped_samples=%u, total_samples=%u\n",count,SAMPLE_STRIDE,lost,samples);
+    fprintf(f,"# BBV profile 1, build=0.23-wave2, frames=%u, dispatch_stride=%u, dropped_samples=%u, total_samples=%u\n",count,SAMPLE_STRIDE,lost,samples);
     fprintf(f,"frame,level,scene,gameplay,fps_mode,frame_us,telemetry_us");
     for (unsigned p=0;p<BBV_PHASES;p++) fprintf(f,",%s_us",phase_name[p]);
     fprintf(f,",tris,sprites,workers,width,height,heap_bytes,upload_calls,upload_bytes,asset_calls,asset_bytes,worker_sum_us,audio_missing_samples,vram_total,vram_free,main_run_clocks_low,main_run_valid,vblank,flux_valid,flux_interval_us,draw_calls,indices,layout_hits,layout_misses,skipped_programs,skipped_textures,skipped_streams,shader_compiles,vertices_fast,vertices_fallback,zero_calls,cpu_mhz,gpu_mhz,bus_mhz,xbar_mhz,pickup_hits,gpu_tris,lum_tris,affine_calls,vertex_reuses,fast_tris");
     fprintf(f,",capture_tick,main_core,previous_core,affinity_mask,main_migrations,main_preempts,main_interrupts,main_releases,system_valid,active_cpu_mask");
     for (int c=0;c<3;c++) fprintf(f,",cpu%d_idle_low,cpu%d_switches",c,c);
-    fprintf(f,",sleep_calls,sleep_request_us,sleep_elapsed_us,affinity_trial,batched_calls,job_vertices,scene_longest_us,scene_target,vector_calls,dot_calls,mesh_sent,mesh_uses,ortho_calls,collision_us,collision_calls,collision_peak_us,sweep_total,sweep_skipped,sweep_queued,sweep_worker,faces_native,other_gap_us,other_from,other_to,sweep_trial,triangle_batches,material_pairs,state_hits\n");
+    fprintf(f,",sleep_calls,sleep_request_us,sleep_elapsed_us,affinity_trial,batched_calls,job_vertices,scene_longest_us,scene_target,vector_calls,dot_calls,mesh_sent,mesh_uses,ortho_calls,collision_us,collision_calls,collision_peak_us,sweep_total,sweep_skipped,sweep_queued,sweep_worker,faces_native,other_gap_us,other_from,other_to,sweep_trial,triangle_batches,material_pairs,state_hits,draw_trial,draw_hits\n");
     for (unsigned i=0;i<count;i++) {
         const BbvFrame *r=&rows[i]; const VglFrameProfile *v=&r->flux;
         fprintf(f,"%u,%s,%08x,%u,%u,%u,%u",i+1,r->level,r->scene,r->gameplay,r->mode,r->frame_us,r->telemetry_us);
@@ -226,8 +236,8 @@ static void export_capture(void) {
         fprintf(f,",%u,%u,%u,%u,%u,%u,%u,%u,%u",r->batched,r->job_vertices,r->scene_max,r->scene_pc,r->vector_calls,r->dots,r->mesh_sent,r->mesh_uses,r->ortho);
         fprintf(f,",%u,%u,%u",r->collision_us,r->collision_n,r->collision_peak);
         for (unsigned i=0;i<5;i++) fprintf(f,",%u",r->sweep[i]);
-        fprintf(f,",%u,%u,%u,%u,%u,%u,%u\n",r->other_gap,r->other_from,r->other_to,r->sweep_trial,
-                r->triangle_batches,r->material_pairs,r->state_hits);
+        fprintf(f,",%u,%u,%u,%u,%u,%u,%u,%u,%u\n",r->other_gap,r->other_from,r->other_to,r->sweep_trial,
+                r->triangle_batches,r->material_pairs,r->state_hits,r->draw_trial,r->draw_hits);
     }
     fprintf(f,"# dispatch samples (not function CPU time; direct calls are invisible)\npc,samples\n");
     for (unsigned i=0;i<HOT_SIZE;i++) if (hot[i].count) fprintf(f,"%08x,%u\n",hot[i].pc,hot[i].count);
@@ -275,6 +285,7 @@ void bbv_prof_frame(uint32_t scene,int gameplay,unsigned mode,uint32_t heap,
             cur.zero_calls=bbv_zero_calls;
             cur.pickup_hits=bbv_pickup_hits; cur.gpu_tris=bbv_gpu_tris;
             cur.lum_tris=bbv_lum_tris; cur.affine_calls=bbv_affine_calls;
+            cur.draw_hits=bbv_draw_hits;
             cur.triangle_batches=bbv_triangle_batches;
             cur.material_pairs=bbv_material_pairs; cur.state_hits=bbv_state_hits;
             cur.vertex_reuses=bbv_vertex_reuses; cur.fast_tris=bbv_fast_tris;
@@ -303,6 +314,7 @@ void bbv_prof_frame(uint32_t scene,int gameplay,unsigned mode,uint32_t heap,
 #ifdef BBV_AFFINITY_TEST
             if (!trial_restore()) trial_restore();
 #endif
+            bbv_draw_trial=0;
             bbv_sweep_trial=0;
             export_capture();
 #ifdef BBV_AFFINITY_TEST

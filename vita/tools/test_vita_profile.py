@@ -3,7 +3,7 @@
 from pathlib import Path
 import subprocess
 import tempfile
-from analyze_vita_profile import read_capture, scheduler, sweep_pairs, report_sweep
+from analyze_vita_profile import read_capture, scheduler, sweep_pairs, report_sweep, draw_pairs, report_draw
 import contextlib
 import io
 
@@ -111,7 +111,14 @@ int main(void) {
     bbv_prof_request(); tick+=100; frame(); assert(!bbv_prof_active);
     assert(access(NGA_ROOT "/profile-0001.csv",F_OK)==0);
     bbv_prof_request(); frame(); assert(bbv_prof_active);
-    for (int i=0;i<600;i++) {tick+=33334; frame();}
+    extern unsigned bbv_draw_trial,bbv_draw_hits;
+    for (int i=0;i<600;i++) {
+        assert(!bbv_draw_hits);
+        if (bbv_draw_trial==2) bbv_draw_hits=37;
+        tick+=33334;
+        frame();
+    }
+    assert(!bbv_draw_trial);
     assert(!bbv_prof_active);
     assert(bbv_prof_status(&slot)==BBV_CAPTURE_SAVED && slot==2);
     assert(access(NGA_ROOT "/profile-0002.csv",F_OK)==0);
@@ -181,6 +188,29 @@ def main():
         assert "100.00% over 599" in out.getvalue()
         assert "CPU1 system idle estimate 50.00%, switches=599" in out.getvalue()
         assert "migrations=599" in out.getvalue() and "{2: 599}" in out.getvalue()
+        assert not any(r["draw_trial"] for r in b)
+        # Build the default profiling mode separately. No concurrent
+        # affinity or collision trial may be running during this one.
+        trial=d/"draw"
+        trial.mkdir()
+        subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror","-DNGA_PROFILE",
+                        "-I",str(d),"-I",str(ROOT/"vita"),str(ROOT/"vita/profile.c"),
+                        str(d/"test.c"),"-o",str(trial/"test")],check=True)
+        subprocess.run([str(trial/"test")],cwd=trial,check=True)
+        raw,_=read_capture(trial/"ux0:data/bounce/profile-0002.csv")
+        assert [r["draw_trial"] for r in raw]==[0]*32+[1,2,2,1]*142
+        assert all(r["draw_hits"]==37*(r["draw_trial"]==2) for r in raw)
+        example=[dict(r,fast_tris=60,tris=64,flux_valid=1,shader_compiles=0,
+                      geometry_us=2000-150*(r["draw_trial"]==2)) for r in raw]
+        assert len(draw_pairs(example))==284
+        example[32]["level"]="other"
+        example[36]["fast_tris"]=35
+        example[42]["asset_calls"]=1
+        assert len(draw_pairs(example[:-1]))==276
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            report_draw(example)
+        assert "278 matched pairs" in out.getvalue() and "-0.150 ms" in out.getvalue()
         print("PASS: exact exclusive times, nested scopes, pause exclusion, dispatch, audio, manual and automatic export")
 if __name__=="__main__":
     main()
