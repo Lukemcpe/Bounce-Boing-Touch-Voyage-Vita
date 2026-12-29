@@ -22,6 +22,8 @@ void bbv_prof_upload(uint32_t bytes);
 void bbv_prof_workers(uint32_t us);
 void bbv_prof_audio(unsigned missing);
 void bbv_prof_delay(uint32_t us);
+uint64_t bbv_collision_start(void);
+void bbv_collision_end(uint64_t started);
 void bbv_prof_request(void);
 void bbv_scene_mark(uint32_t pc);
 #define BBV_SCENE_MARK(pc) do { if (bbv_prof_active) bbv_scene_mark(pc); } while (0)

@@ -3,7 +3,7 @@
 from pathlib import Path
 import subprocess
 import tempfile
-from analyze_vita_profile import read_capture, scheduler
+from analyze_vita_profile import read_capture, scheduler, sweep_pairs, report_sweep
 import contextlib
 import io
 
@@ -81,6 +81,13 @@ int main(void) {
     extern unsigned bbv_batched_calls,bbv_vector_calls,bbv_job_vertices;
     extern unsigned bbv_dot_calls,bbv_mesh_sent,bbv_mesh_uses,bbv_ortho_calls;
     bbv_dot_calls=93; bbv_mesh_sent=135; bbv_mesh_uses=114; bbv_ortho_calls=21;
+    extern unsigned bbv_sweep_stats[5];
+    for (int j=0;j<5;j++) bbv_sweep_stats[j]=300-j;
+    assert(!bbv_collision_start());
+    { BBV_SCOPE(BBV_LR_29F8C);
+        uint64_t t=bbv_collision_start(); tick+=4; bbv_collision_end(t);
+        t=bbv_collision_start(); tick+=6; bbv_collision_end(t);
+    }
     bbv_batched_calls=1100; bbv_vector_calls=73; bbv_job_vertices=96;
     { BBV_SCOPE(BBV_29D5C);
         BBV_SCENE_MARK(0x64dd0); tick+=9; BBV_SCENE_MARK(0); tick+=1;
@@ -89,10 +96,12 @@ int main(void) {
       { BBV_SCOPE(BBV_TEXTURE); tick+=30; }
       tick+=40; }
     for (unsigned i=0;i<256;i++) BBV_DISPATCH(0x11012344);
+    tick+=9;
+    for (int i=0;i<256;i++) BBV_DISPATCH(0x11056788);
     extern unsigned bbv_vertex_reuses, bbv_fast_tris;
     bbv_vertex_reuses=78; bbv_fast_tris=39;
     BBV_UPLOAD_BYTES(64); BBV_WORKER_US(20); BBV_AUDIO_MISSING(3);
-    bbv_prof_delay(48); frame(); assert(access(NGA_ROOT "/profile-0001.csv",F_OK)!=0);
+    bbv_prof_delay(29); frame(); assert(access(NGA_ROOT "/profile-0001.csv",F_OK)!=0);
     bbv_prof_pause(); tick+=3000000; frame();
     bbv_prof_request(); tick+=100; frame(); assert(!bbv_prof_active);
     assert(access(NGA_ROOT "/profile-0001.csv",F_OK)==0);
@@ -100,6 +109,8 @@ int main(void) {
     for (int i=0;i<600;i++) {tick+=33334; frame();}
     assert(!bbv_prof_active);
     assert(access(NGA_ROOT "/profile-0002.csv",F_OK)==0);
+    extern unsigned bbv_sweep_trial;
+    assert(!bbv_sweep_trial);
     assert(!bbv_prof_should_tick());
     return 0;
 }
@@ -111,7 +122,7 @@ def main():
         for name, content in HEADERS.items():
             p=d/name; p.parent.mkdir(parents=True,exist_ok=True); p.write_text(content)
         (d/"test.c").write_text(TEST)
-        subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror","-DNGA_PROFILE",
+        subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror","-DNGA_PROFILE","-DBBV_COLLISION_JOBS",
                         "-I",str(d),"-I",str(ROOT/"vita"),str(ROOT/"vita/profile.c"),
                         str(d/"test.c"),"-o",str(d/"test")],check=True)
         subprocess.run([str(d/"test")],cwd=d,check=True)
@@ -119,7 +130,13 @@ def main():
         assert len(a)==2 and a[0]["frame_us"]==150 and a[1]["frame_us"]==100
         assert [r["zero_calls"] for r in a]==[1234,0]
         assert not any(r["cpu_mhz"] or r["gpu_mhz"] for r in a)
-        assert a[0]["geometry_us"]==60 and a[0]["texture_us"]==30 and a[0]["guest_other_us"]==50
+        assert a[0]["geometry_us"]==60 and a[0]["texture_us"]==30 and a[0]["guest_other_us"]==40
+        assert a[0]["collision_us"]==a[0]["lr29_29f8c_us"]==10
+        assert a[0]["collision_peak_us"]==6 and a[0]["collision_calls"]==2
+        assert a[0]["other_gap_us"]==31 and a[0]["other_from"]==0x11056788
+        assert a[0]["other_to"]==0 and a[1]["other_gap_us"]==100
+        for j,k in enumerate(("sweep_total","sweep_skipped","sweep_queued","sweep_worker","faces_native")):
+            assert a[0][k]==300-j and not a[1][k]
         assert a[0]["scene_longest_us"]==9 and a[0]["scene_target"]==0x64dd0
         for k,v in (("batched_calls",1100),("vector_calls",73),("job_vertices",96),
                     ("dot_calls",93),("mesh_sent",135),("mesh_uses",114),("ortho_calls",21)):
@@ -127,7 +144,7 @@ def main():
         assert a[0]["vertex_reuses"]==78 and a[0]["fast_tris"]==39
         assert a[0]["upload_bytes"]==64 and a[0]["audio_missing_samples"]==3 and a[0]["worker_sum_us"]==20
         assert a[0]["level"]=="skybean_level01.hgr" and hot[0x11012344]==1
-        assert a[0]["sleep_elapsed_us"]==50 and a[0]["sleep_request_us"]==48 and a[1]["sleep_calls"]==0
+        assert a[0]["sleep_elapsed_us"]==31 and a[0]["sleep_request_us"]==29 and a[1]["sleep_calls"]==0
         assert [r["capture_tick"] for r in a]==[1,3]
         out=io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -135,6 +152,20 @@ def main():
         assert "run/wall" not in out.getvalue()
         b, _=read_capture(d/"ux0:data/bounce/profile-0002.csv")
         assert all(r["fast_tris"]==r["vertex_reuses"]==0 for r in b)
+        assert [row["sweep_trial"] for row in b]==[1,2,2,1]*150
+        assert not sweep_pairs(a) and not sweep_pairs(b)
+        demo=[dict(r,sweep_total=240,collision_calls=10,sweep_queued=120*(r["sweep_trial"]==2),
+                   collision_us=2000-(r["sweep_trial"]==2)*100) for r in b]
+        assert len(sweep_pairs(demo))==300
+        assert all(x["sweep_trial"]==1 and y["sweep_trial"]==2 for x,y in sweep_pairs(demo))
+        demo[2]["sweep_total"]=120
+        demo[5]["scene"]="other"
+        demo[6]["sweep_queued"]=0
+        assert len(sweep_pairs(demo[1:]))==297
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            report_sweep(demo)
+        assert "-0.100 ms" in out.getvalue() and "298 adjacent matched pairs" in out.getvalue()
         assert len(b)==600 and all(r["frame_us"]==33334 for r in b)
         out=io.StringIO()
         with contextlib.redirect_stdout(out):

@@ -1,8 +1,37 @@
 /* Compiled alongside the real semaphore workers in test_wave18.c. */
 static inline void finish(Context *c,uint32_t pc,int cost) { abort(); }
 #include "vertex_path.h"
+#ifdef BBV_COLLISION_JOBS
+#include "collision.c"
+
+static void test_sweep_worker(Context *c) {
+    Sweep s={{0,0,0},{0,0,0},1,0};
+    bbv_workers=0;
+    start_tail(c,&s,1024,256);
+    assert(!bbv_mesh_pending && !live_array);
+    bbv_workers=2;
+    fail_mask=2;
+    start_tail(c,&s,1024,256);
+    assert(!bbv_mesh_pending && !live_array);
+    fail_mask=0;
+    for (unsigned round=0;round<256;round++) {
+        s.center[0]=round;
+        start_tail(c,&s,1024,256);
+        assert(live_array==1024 && bbv_mesh_pending==bbv_jobs+1);
+        memset(ram+1024,round,3072);
+        bbv_mesh_retire();
+        assert(atomic_load(&batch.ready));
+        for (unsigned k=0;k<batch.count;k++)
+            assert(batch.cost[k]==reject_cost(&s,batch.spheres+12*k));
+    }
+    puts("PASS 256 worker snapshots, unavailable worker and failed semaphore post");
+}
+#endif
 
 static void test_mesh(Context *c) {
+#ifdef BBV_COLLISION_JOBS
+    test_sweep_worker(c);
+#endif
     uint8_t *base=ram+256, *m=base+4, *idx=ram+1024, *src=ram+4000;
     memset(ram,0,sizeof ram);
     c->r[0]=256; c->r[1]=260;

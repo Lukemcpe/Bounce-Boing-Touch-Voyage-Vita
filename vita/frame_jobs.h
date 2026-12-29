@@ -174,6 +174,18 @@ void bbv_mesh_retire(void) {
     bbv_mesh_pending->project=NULL;
     bbv_mesh_pending=NULL;
 }
+#ifdef BBV_COLLISION_JOBS
+/* A collision scan may borrow the last worker only if its previous
+ * snapshot is finished. Do not wait for an unfinished projection. */
+int bbv_mesh_available(void) {
+    if (!bbv_workers) return 0;
+    BbvJob *j=bbv_mesh_pending;
+    if (j && atomic_load_explicit(&j->finished,memory_order_acquire)!=
+             atomic_load_explicit(&j->posted,memory_order_relaxed)) return 0;
+    bbv_mesh_retire();
+    return 1;
+}
+#endif
 int bbv_mesh_submit(void (*task)(void)) {
     if (!bbv_workers || bbv_mesh_pending) return 0;
     BbvJob *j=&bbv_jobs[bbv_workers-1];

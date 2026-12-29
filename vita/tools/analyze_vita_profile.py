@@ -138,6 +138,44 @@ def affinity_comparison(rows):
               f"{sum(d<0 for d in differences)}/{len(differences)} pairs")
 
 
+def sweep_pairs(rows):
+    """Disjoint adjacent AB/BA pairs. Do not select by timing or job success."""
+    by_tick={r["capture_tick"]:r for r in rows if r.get("sweep_trial") in (1,2)}
+    result=[]
+    for t in sorted(by_tick):
+        if not (t&1) or t+1 not in by_tick:
+            continue
+        a,b=by_tick[t],by_tick[t+1]
+        if a["sweep_trial"]==2:
+            a,b=b,a
+        if a["sweep_trial"]!=1 or b["sweep_trial"]!=2:
+            continue
+        if any(a[k]!=b[k] for k in ("level","scene","gameplay","fps_mode","width","height")):
+            continue
+        if min(a["sweep_total"],b["sweep_total"])<96 or min(a["collision_calls"],b["collision_calls"])==0:
+            continue
+        if any(abs(a[k]-b[k])>max(1,.1*max(a[k],b[k])) for k in
+               ("sweep_total","collision_calls","faces_native","dot_calls","tris","draw_calls")):
+            continue
+        result.append((a,b))
+    return result
+
+
+def report_sweep(rows):
+    if not any(r.get("sweep_trial") in (1,2) for r in rows):
+        return
+    pairs=sweep_pairs(rows)
+    queued=sum(b["sweep_queued"]>0 for a,b in pairs)
+    print(f"  Collision queue test: {len(pairs)} adjacent matched pairs, {queued} with queued work")
+    if len(pairs)<10 or queued<10:
+        print("    Insufficient matched work to compare the worker. Repeat on a dense section.")
+        return
+    for key in ("collision_us","lr29_29f8c_us","frame_us"):
+        delta=[b[key]-a[key] for a,b in pairs]
+        print(f"    {key} worker enabled minus local, median {statistics.median(delta)/1000:+.3f} ms, "
+              f"worker faster in {sum(x<0 for x in delta)}/{len(pairs)} pairs")
+
+
 def print_group(label, rows):
     times = [r["frame_us"] for r in rows]
     avg = statistics.mean(times)
@@ -149,6 +187,22 @@ def print_group(label, rows):
     print(f"  >33.33ms: {sum(t>33334 for t in times)}/{len(times)}; "
           f">16.67ms: {sum(t>16667 for t in times)}/{len(times)}")
     scheduler(rows)
+    if "sweep_total" in rows[0]:
+        report_sweep(rows)
+        def total(key):
+            return sum(r[key] for r in rows)
+        print(f"  20098 within 29F8C: {total('collision_us')/len(rows)/1000:.3f} ms/frame, "
+              f"{total('collision_calls')/len(rows):.1f} calls/frame, "
+              f"longest call {max(r['collision_peak_us'] for r in rows)/1000:.3f} ms")
+        print(f"  Native rejections {total('sweep_skipped')}/{total('sweep_total')}, "
+              f"worker rejections {total('sweep_worker')}, queued {total('sweep_queued')}, "
+              f"native face setups {total('faces_native')}")
+        normalized=total("vector_calls")+2*total("faces_native")
+        print(f"  Vector operations incl. fused edges/frame: {normalized/len(rows):.1f}")
+        for r in sorted(rows,key=lambda x:x["other_gap_us"],reverse=True)[:3]:
+            print(f"  guest_other interval #{r['frame']}: {r['other_gap_us']/1000:.3f} ms "
+                  f"between samples 0x{r['other_from']:08X} and 0x{r['other_to']:08X} "
+                  "(0 = phase boundary)")
     if "mesh_sent" in rows[0]:
         sent=sum(r["mesh_sent"] for r in rows)
         used=sum(r["mesh_uses"] for r in rows)

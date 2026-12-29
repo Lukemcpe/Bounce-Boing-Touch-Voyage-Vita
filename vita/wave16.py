@@ -46,12 +46,59 @@ def triangle(block):
 '''+block+'''    }
 '''
 
+def collision(body):
+    # The enclosing function hash also covers all continuation labels,
+    # register spills, branches and budget charges.
+    body=SITE.sub(inline,body)
+    return body.replace("L_00020444:\n", """L_00020444:
+#ifdef BBV_COLLISION
+    reg5_+=bbv_sweep_prefix(ctx,reg13_,reg5_,reg9_,&budget_);
+#endif
+""").replace("L_00020504:\n", """L_00020504:
+#if defined(BBV_COLLISION) && defined(BBV_DIRECT_IMPORTS)
+    if (budget_>=154 && !ctx->thumb && !ctx->exit && ctx->depth<=RECOMP_DEPTH_LIMIT-3) {
+        /* 20504..20650 never modify NZCV. Reproduce the complete
+         * register state at the 20654 return, including the saved LR. */
+        ctx->r[4]=reg4_; ctx->r[5]=reg5_; ctx->r[6]=reg6_; ctx->r[7]=reg7_;
+        ctx->r[9]=reg9_; ctx->r[12]=reg12_; ctx->r[13]=reg13_;
+        ctx->n=flag_n_; ctx->z=flag_z_; ctx->c=flag_c_; ctx->v=flag_v_;
+        if (bbv_face_setup(ctx)) {
+            ctx->budget=budget_-154;
+            SYNC_IN();
+            goto L_00020654;
+        }
+    }
+#endif
+""")
+
+def measure_collision(body):
+    return body.replace("    CALL(f_00020098);", """#ifdef NGA_PROFILE
+    {
+        uint64_t started=bbv_collision_start();
+        CALL(f_00020098);
+        bbv_collision_end(started);
+    }
+#else
+    CALL(f_00020098);
+#endif""")
+
 def transform(src):
     text=src.read_text()
     if src.name=='code003.c':
+        text=replace(text,'void f_00020D40(', '\n}', '1d0cf039b2f91994', measure_collision)
+        root=text.find('void f_0001FF08(')
+        digest=sha256(text[root:text.find('\n}',root)].encode()).hexdigest()[:16]
         for fn,signature in SECTIONS.items():
             text=replace(text,'void f_000'+fn+'(', '\n}',signature,
-                         lambda body:SITE.sub(inline,body))
+                         collision if fn=='20098' and digest=='c8f4e6309c459ac8'
+                         else lambda body:SITE.sub(inline,body))
+        text='''#include "recomp.h"
+#include "profile.h"
+#ifdef BBV_COLLISION
+extern unsigned bbv_sweep_prefix(Context *,uint32_t,uint32_t,uint32_t,int32_t *);
+extern int bbv_face_setup(Context *);
+#endif
+'''+text
     elif src.name=='code027.c':
         text=replace(text,'    /* 000A3708 ','    /* 000A3790 ',
                      '8b84e9f0cbf5f0c2',triangle)

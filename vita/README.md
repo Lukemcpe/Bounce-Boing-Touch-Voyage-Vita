@@ -81,6 +81,76 @@ bash vita/tools/test_vita_menu.sh
 bash vita/tools/test_vita_math.sh
 ```
 
+## 0.20 · Wave 2 · Collision filtering
+
+The 0.19 Skybean 2 recording averaged 36.05 FPS over 600 frames. During
+frames 330–344 the 29F8C timer averaged 8.38 ms. During frames 399–407
+the largest contributor was guest_other at 9.44 ms. The two spikes need
+separate measurements.
+
+The path from the 29F8C return site through 49670 and 20D40 reaches
+20098. Its 20444 loop tests a 12-byte bounding sphere per triangle.
+The Vita build scans consecutive misses with wrapping 32-bit arithmetic.
+The integer square root comparison uses a squared positive bound.
+Each rejected iteration consumes 43 or 116 guest instructions. The last
+iteration and the last 1FF08 call are replayed through generated code.
+A partial-budget test showed that the next exit can spill only dirty
+registers and rely on the last call for the rest of the saved context.
+
+Lists of 96–512 triangles can use the existing last worker, normally on
+CPU2. It receives a private snapshot of the second half and reports runs
+of rejected candidates. Main checks current data and query bytes before
+accepting results. Late results, busy workers, unmapped pages and failed
+posts leave the local path available. Contact resolution stays ordered
+on the main thread. No changes to clock, affinity or shared platform code.
+
+For a surviving candidate, 20504–20650 combines nine signed conversions,
+two edge differences and a cross product. The helper reserves nine import
+ticks without crossing an input pump, maintains saved registers and stack
+scratch, and consumes 154 instructions. A changed function signature,
+short budget or unsafe mapping retains the original path.
+
+Build with `PROFILE=1 bash vita/build.sh`. Add `BBV_COLLISION_JOBS=0`
+to measure local filtering alone, or `BBV_COLLISION=0` to disable both
+collision shortcuts. The jobs also require `BBV_MESH=1` (default).
+Capture the same route in Skybean 2 with L + R + SELECT and compare
+the median, P95 and frames over 33.33 ms at the same clock settings.
+Use `python3 vita/tools/analyze_vita_profile.py FILE`.
+
+During a standard Profile recording, only the collision queue switches
+between local and worker-enabled filtering in a repeating ABBA order.
+Outside a recording the queue is enabled. The release build has no trial.
+The `sweep_trial` field records 1 for local, 2 for worker enabled and 0
+when the experiment is off. The affinity test and builds without collision
+jobs do not alternate. Projection and pixel workers keep their usual policy.
+
+The analyzer compares disjoint adjacent pairs from the same scene. It
+rejects gaps and large changes in triangle, draw, dot, candidate, call
+and face counts. Pairs are kept even if the worker missed the deadline.
+A negative median difference favors enabling the worker. Compare both
+collision time and full frame time. The overall FPS covers both modes.
+
+* `collision_us`, `collision_calls` and `collision_peak_us` measure
+  completed 20098 calls inside 29F8C. Time is already in its parent.
+* `sweep_total` counts candidates in eligible lists. `sweep_skipped`
+  counts native rejections. `sweep_worker` is the subset accepted from
+  the worker. `sweep_queued` includes speculative work that may be late.
+  `faces_native` counts fused setups. Add twice this count to
+  `vector_calls` when comparing the edge workload with 0.19.
+* `other_gap_us` measures the largest interval within guest_other between
+  dispatch samples or phase boundaries. `other_from` and `other_to`
+  are sample addresses, with zero for a boundary. The interval can
+  include unsampled functions and preemption. Neither endpoint identifies
+  a culprit by itself.
+
+After building host objects, run `python3 vita/tools/test_collision.py`,
+`python3 vita/tools/test_wave18.py` and `python3 vita/tools/test_vita_profile.py`.
+Headless replays of 360 gameplay ticks at each of 20 level starts matched
+0.19 budgets, triangle counts, heap cursors and save bytes. The Skybean 2
+run rejected 190,380 of 199,271 candidates through the native path between
+ticks 1 and 360. Worker utilization varied with host load. Check frame
+time and contact behavior on hardware before promoting the build.
+
 ## 0.19 · Wave 2 · Projection and collision math
 
 Keep the same clock settings, camera route and FPS mode across captures.

@@ -35,6 +35,8 @@ typedef struct {
     uint32_t delay_calls, delay_request, delay_elapsed;
     uint32_t tick, affinity, migrations, preempts, interrupts, releases;
     int core, prev_core, trial;
+    unsigned collision_us,collision_n,collision_peak,sweep[5];
+    unsigned other_gap,other_from,other_to,sweep_trial;
     unsigned dots,mesh_sent,mesh_uses,ortho;
     unsigned batched,job_vertices,scene_max,scene_pc,vector_calls;
     uint32_t system_valid, active_mask, idle_lo[3], switches[3];
@@ -48,7 +50,8 @@ static BbvFrame rows[CAPACITY], cur;
 unsigned bbv_vertex_counts[2], bbv_zero_calls;
 unsigned bbv_dot_calls,bbv_mesh_sent,bbv_mesh_uses,bbv_ortho_calls;
 unsigned bbv_batched_calls,bbv_job_vertices,bbv_vector_calls;
-static uint32_t scene_tag;
+unsigned bbv_sweep_stats[5],bbv_sweep_trial;
+static uint32_t scene_tag,other_tag;
 unsigned bbv_pickup_hits,bbv_gpu_tris,bbv_lum_tris,bbv_affine_calls,bbv_vertex_reuses,bbv_fast_tris;
 static Hot hot[HOT_SIZE];
 static uint32_t capture_tick, lost, samples, stride, count, epoch, phase;
@@ -70,9 +73,27 @@ void bbv_prof_delay(uint32_t us) {
     cur.delay_request+=us;
     cur.delay_elapsed+=(uint32_t)(now_us()-before);
 }
+/* 20098 is a subset of the existing 29F8C scope. Keep the parent
+ * unchanged for comparisons with earlier profiles. */
+uint64_t bbv_collision_start(void) {
+    return bbv_prof_active && phase==BBV_LR_29F8C ? now_us()+1 : 0;
+}
+void bbv_collision_end(uint64_t started) {
+    if (!started || !bbv_prof_active || phase!=BBV_LR_29F8C) return;
+    unsigned dt=(unsigned)(now_us()+1-started);
+    cur.collision_n++;
+    cur.collision_us+=dt;
+    if (dt>cur.collision_peak) cur.collision_peak=dt;
+}
 static void accrue(uint64_t now) {
     if (now >= last) {
         uint64_t dt = now - last;
+        if (phase==BBV_OTHER && dt>cur.other_gap) {
+            cur.other_gap=dt>UINT32_MAX ? UINT32_MAX : (unsigned)dt;
+            cur.other_from=other_tag;
+            cur.other_to=0;
+        }
+        other_tag=0;
         if (phase==BBV_29D5C && dt>cur.scene_max) {
             cur.scene_max=dt>UINT32_MAX ? UINT32_MAX : (unsigned)dt;
             cur.scene_pc=scene_tag;
@@ -119,6 +140,12 @@ void bbv_prof_dispatch(uint32_t address) {
     if (++stride < SAMPLE_STRIDE) return;
     stride = 0; samples++;
     uint32_t pc = address & ~1u;
+    if (phase==BBV_OTHER) {
+        unsigned peak=cur.other_gap;
+        accrue(now_us());
+        if (cur.other_gap>peak) cur.other_to=pc;
+        other_tag=pc;
+    }
     uint32_t i = ((pc >> 1) * 2654435761u) >> 20;
     for (unsigned probes=0; probes<16; probes++, i=(i+1)&(HOT_SIZE-1)) {
         Hot *h = &hot[i];
@@ -128,14 +155,23 @@ void bbv_prof_dispatch(uint32_t address) {
 }
 static void reset_frame(void) {
     memset(&cur,0,sizeof cur);
+    memset(bbv_sweep_stats,0,sizeof bbv_sweep_stats);
+#if defined(BBV_COLLISION_JOBS) && !defined(BBV_AFFINITY_TEST)
+    /* ABBA on adjacent ticks. A skipped pause is visible in the CSV. */
+    unsigned step=capture_tick&3;
+    bbv_sweep_trial=(step==1 || step==2) ? 2 : 1;
+    cur.sweep_trial=bbv_sweep_trial;
+#endif
+    other_tag=0;
     bbv_vertex_counts[0]=bbv_vertex_counts[1]=bbv_zero_calls=bbv_pickup_hits=0;
     bbv_gpu_tris=bbv_lum_tris=bbv_affine_calls=bbv_vertex_reuses=bbv_fast_tris=0;
     bbv_batched_calls=bbv_job_vertices=bbv_vector_calls=scene_tag=0;
     bbv_dot_calls=bbv_mesh_sent=bbv_mesh_uses=bbv_ortho_calls=0;
 }
 static void start(void) {
-    memset(hot,0,sizeof hot); reset_frame();
+    memset(hot,0,sizeof hot);
     capture_tick=count=lost=samples=stride=0;
+    reset_frame();
     if (++epoch == 0) ++epoch;
     phase=BBV_OTHER; paused=0;
     audio_previous=atomic_load(&audio_missing);
@@ -160,13 +196,13 @@ static void export_capture(void) {
     snprintf(tmp,sizeof tmp,"%s.tmp",path);
     FILE *f=fopen(tmp,"w");
     if (!f) { strcpy(status,"PROFILE: WRITE ERROR"); return; }
-    fprintf(f,"# BBV profile 1, build=0.19-wave2, frames=%u, dispatch_stride=%u, dropped_samples=%u, total_samples=%u\n",count,SAMPLE_STRIDE,lost,samples);
+    fprintf(f,"# BBV profile 1, build=0.20-wave2, frames=%u, dispatch_stride=%u, dropped_samples=%u, total_samples=%u\n",count,SAMPLE_STRIDE,lost,samples);
     fprintf(f,"frame,level,scene,gameplay,fps_mode,frame_us,telemetry_us");
     for (unsigned p=0;p<BBV_PHASES;p++) fprintf(f,",%s_us",phase_name[p]);
     fprintf(f,",tris,sprites,workers,width,height,heap_bytes,upload_calls,upload_bytes,asset_calls,asset_bytes,worker_sum_us,audio_missing_samples,vram_total,vram_free,main_run_clocks_low,main_run_valid,vblank,flux_valid,flux_interval_us,draw_calls,indices,layout_hits,layout_misses,skipped_programs,skipped_textures,skipped_streams,shader_compiles,vertices_fast,vertices_fallback,zero_calls,cpu_mhz,gpu_mhz,bus_mhz,xbar_mhz,pickup_hits,gpu_tris,lum_tris,affine_calls,vertex_reuses,fast_tris");
     fprintf(f,",capture_tick,main_core,previous_core,affinity_mask,main_migrations,main_preempts,main_interrupts,main_releases,system_valid,active_cpu_mask");
     for (int c=0;c<3;c++) fprintf(f,",cpu%d_idle_low,cpu%d_switches",c,c);
-    fprintf(f,",sleep_calls,sleep_request_us,sleep_elapsed_us,affinity_trial,batched_calls,job_vertices,scene_longest_us,scene_target,vector_calls,dot_calls,mesh_sent,mesh_uses,ortho_calls\n");
+    fprintf(f,",sleep_calls,sleep_request_us,sleep_elapsed_us,affinity_trial,batched_calls,job_vertices,scene_longest_us,scene_target,vector_calls,dot_calls,mesh_sent,mesh_uses,ortho_calls,collision_us,collision_calls,collision_peak_us,sweep_total,sweep_skipped,sweep_queued,sweep_worker,faces_native,other_gap_us,other_from,other_to,sweep_trial\n");
     for (unsigned i=0;i<count;i++) {
         const BbvFrame *r=&rows[i]; const VglFrameProfile *v=&r->flux;
         fprintf(f,"%u,%s,%08x,%u,%u,%u,%u",i+1,r->level,r->scene,r->gameplay,r->mode,r->frame_us,r->telemetry_us);
@@ -183,7 +219,10 @@ static void export_capture(void) {
                 r->system_valid,r->active_mask);
         for (int c=0;c<3;c++) fprintf(f,",%u,%u",r->idle_lo[c],r->switches[c]);
         fprintf(f,",%u,%u,%u,%d",r->delay_calls,r->delay_request,r->delay_elapsed,r->trial);
-        fprintf(f,",%u,%u,%u,%u,%u,%u,%u,%u,%u\n",r->batched,r->job_vertices,r->scene_max,r->scene_pc,r->vector_calls,r->dots,r->mesh_sent,r->mesh_uses,r->ortho);
+        fprintf(f,",%u,%u,%u,%u,%u,%u,%u,%u,%u",r->batched,r->job_vertices,r->scene_max,r->scene_pc,r->vector_calls,r->dots,r->mesh_sent,r->mesh_uses,r->ortho);
+        fprintf(f,",%u,%u,%u",r->collision_us,r->collision_n,r->collision_peak);
+        for (unsigned i=0;i<5;i++) fprintf(f,",%u",r->sweep[i]);
+        fprintf(f,",%u,%u,%u,%u\n",r->other_gap,r->other_from,r->other_to,r->sweep_trial);
     }
     fprintf(f,"# dispatch samples (not function CPU time; direct calls are invisible)\npc,samples\n");
     for (unsigned i=0;i<HOT_SIZE;i++) if (hot[i].count) fprintf(f,"%08x,%u\n",hot[i].pc,hot[i].count);
@@ -249,6 +288,7 @@ void bbv_prof_frame(uint32_t scene,int gameplay,unsigned mode,uint32_t heap,
             cur.vector_calls=bbv_vector_calls;
             cur.dots=bbv_dot_calls; cur.ortho=bbv_ortho_calls;
             cur.mesh_sent=bbv_mesh_sent; cur.mesh_uses=bbv_mesh_uses;
+            memcpy(cur.sweep,bbv_sweep_stats,sizeof cur.sweep);
             rows[count++]=cur;
         }
         if (count==CAPACITY || requested) {
@@ -256,6 +296,7 @@ void bbv_prof_frame(uint32_t scene,int gameplay,unsigned mode,uint32_t heap,
 #ifdef BBV_AFFINITY_TEST
             if (!trial_restore()) trial_restore();
 #endif
+            bbv_sweep_trial=0;
             export_capture();
 #ifdef BBV_AFFINITY_TEST
             if (trial_pinned) strcpy(status,"PROFILE: RESTART TO RESTORE CPU MASK");
