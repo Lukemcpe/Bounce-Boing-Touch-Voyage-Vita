@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Compile the Russian string block. Retain original language data on the card."""
+import ast
 import os
 import re
 import shlex
@@ -70,19 +71,69 @@ def make(source):
         if re.findall(tokens, text) != re.findall(tokens, original):
             raise ValueError(f"Missing substitution at {keys[i]}")
         strings.append(text)
-    # The default slot is 0. Keep slots 1..6 intact and retain English as slot 7.
-    ru = b"".join(map(encode, strings))
-    order = [*range(1, len(ids)), 0]
-    table = pack(">H", len(ids)+1) + b"".join(pack(">H", i) for i in [*ids, 101])
-    table += encode(strings[0]) + b"".join(encode(names[i]) for i in order)
-    table += pack(">I", 0)
-    table += b"".join(pack(">I", len(ru)+(offsets[i]-offsets[1] if i else len(source)-start-offsets[1])) for i in order)
-    extra = table + ru
-    check = source[:before] + extra + source[start+offsets[1]:] + source[start:start+offsets[1]]
+    return strings
+
+
+def port_titles():
+    # Read the shared translations without executing the desktop packer.
+    tree = ast.parse(Path("tools/add_azerbaijani.py").read_text(encoding="utf-8"))
+    tables = [n.value for n in ast.walk(tree) if isinstance(n, ast.Assign)
+              and any(isinstance(t, ast.Name) and t.id == "PORT_SETTINGS_BY_ID" for t in n.targets)]
+    if len(tables) != 1:
+        raise ValueError("Review upstream Port Settings labels")
+    return ast.literal_eval(tables[0])
+
+
+def splice(source, ru):
+    before, start, keys, ids, names, offsets, blocks = unpack(source)
+    titles = port_titles()
+    if keys[17] != "MI_MAIN_NGAGE" or ids != [0,1,3,2,4,20,73] or not set(ids) <= titles.keys():
+        raise ValueError("Review guest language IDs and menu keys")
+    # lang=0 keeps the historical seven-language layout. The default table
+    # retains the Vita IDs, including English at 101, to preserve existing saves.
+    order = [None,1,2,3,4,5,6,0] if ru else list(range(7))
+    new_ids = ids + [101] if ru else ids
+    new_names = [ru[0] if i is None else names[i] for i in order]
+    directory = pack(">H", len(order)) + b"".join(pack(">H", i) for i in new_ids)
+    directory += b"".join(map(encode, new_names))
+    parts, expected, size = [], [], 0
+    for i in order:
+        directory += pack(">I", size)
+        if i is None:
+            parts.append(b"".join(map(encode, ru)))
+            size += len(parts[-1])
+            expected.append(ru)
+            continue
+        block = blocks[i].copy()
+        left = start + offsets[i]
+        cut = left + sum(len(encode(w)) for w in block[:17])
+        tail = cut + len(encode(block[17]))
+        end = start + offsets[i+1] if i+1 < len(ids) else len(source)
+        block[17] = titles[ids[i]]
+        parts += [(left, cut), encode(block[17]), (tail, end)]
+        size += end-tail + cut-left + len(parts[-2])
+        expected.append(block)
+    parts = [(0,before), directory, *parts]
+    check = b"".join(source[slice(*part)] if isinstance(part, tuple) else part for part in parts)
     parsed = unpack(check)
-    if parsed[-1] != [strings] + [blocks[i] for i in order]:
+    if parsed[2:5] != (keys, new_ids, new_names) or parsed[-1] != expected:
         raise ValueError("Localization roundtrip failed")
-    return before, start, extra, strings, offsets[1]
+    return parts, check
+
+
+def emit_plan(f, name, parts):
+    # Keep the existing game translations on the user's card. Only new
+    # strings and length/offset metadata are compiled into the overlay.
+    print("static const LocalePart " + name + "[] = {", file=f)
+    for part in parts:
+        if isinstance(part, tuple):
+            print("    {%d, %d, NULL}," % (part[0], part[1]-part[0]), file=f)
+        else:
+            print("    {0, %d, (const uint8_t[]){" % len(part), file=f)
+            for i in range(0, len(part), 24):
+                print("        " + ",".join(map(str, part[i:i+24])) + ",", file=f)
+            print("    }},", file=f)
+    print("};", file=f)
 
 
 def ensure_fonts():
@@ -106,23 +157,20 @@ if __name__ == "__main__":
     files = {f["target"].replace(chr(92), "/").split("/")[-1]: unit[f["file_index"]]
              for f in info["controller"]["files"]}
     source = files["localization.bin"]
-    before, start, extra, strings, english = make(source)
+    strings = make(source)
     for font in ("SMALL", "MEDIUM"):
         data = files[f"FONT_MENU_{font}.bin"]
         present = {chr(unpack_from(">H", data, i)[0]) for i in range(8, len(data), 12)}
         present.update(chr(i) for i in [0x401, *range(0x410, 0x450), 0x451])
         missing = set(re.sub(r"\$\{[^}]+\}", "", "".join(strings))) - present - {"\n"}
+        missing.update(set("".join(port_titles().values())) - present)
         if missing:
             raise ValueError(f"Missing {font} glyphs: {missing}")
     with Path(sys.argv[1]).open("w") as f:
-        print(f"#define RU_POS {before}u\n#define RU_REST {start}u", file=f)
-        print(f"#define RU_ENGLISH {english}u", file=f)
         print(f"#define RU_SOURCE_LEN {len(source)}u", file=f)
-        print("static const unsigned char ru_strings[] = {", file=f)
-        for i in range(0, len(extra), 24):
-            print("    " + ",".join(map(str, extra[i:i+24])) + ",", file=f)
-        print("};", file=f)
-    print(f"Verified {len(strings)} Russian entries, seven previous languages and format tokens")
+        emit_plan(f, "ru_parts", splice(source, strings)[0])
+        emit_plan(f, "stock_parts", splice(source, None)[0])
+    print(f"Verified {len(strings)} Russian entries, seven upstream menu labels and format tokens")
     with Path(sys.argv[1]).open("a") as f:
         for name, height, colors in (("small",346,27), ("medium",537,78)):
             extension = Path(f"vita/ru/{name}.glyphs").read_bytes()

@@ -77,9 +77,61 @@ Host checks after generating desktop objects in build/recomp/obj and obj-nr
 python3 vita/tools/test_isolation.py
 python3 vita/tools/test_vita_overlay.py
 python3 vita/tools/test_vita_profile.py
+python3 vita/tools/test_vita_ui.py
 bash vita/tools/test_vita_menu.sh
 bash vita/tools/test_vita_math.sh
 ```
+
+## 0.21 · Localized Port Settings and Wave 2 results
+
+Choose the language under Options → Language. Open Port Settings from the
+main menu, pause menu or SELECT. Both the command 47 caption and the overlay
+follow the game. Check graphics, cheats, controls, button rebinding and
+cancellation after a language change. Repeat after relaunch. Leave the
+existing cache, save and port_settings.cfg in place.
+
+- The default Vita layout keeps Russian at ID 0 and English at 101. French,
+  Italian, German, Spanish, Simplified Chinese and Traditional Chinese retain
+  IDs 1, 3, 2, 4, 20 and 73. Legacy lang=0 keeps the seven original languages
+  with English at 0. This setting selects the boot layout only.
+- The loader splices MI_MAIN_NGAGE (index 17) on read. The seven captions
+  come from PORT_SETTINGS_BY_ID in the shared desktop localization tool.
+  Both Chinese captions are “Port Settings” as upstream. The overlay itself
+  uses Chinese. The Russian translation comes from vita/ru/strings.txt.
+- The live locale is read at [0x00400088]+0x9C (D272C/D2734). The settings
+  record at +0x70 can retain a rejected system locale such as 0x40004 after
+  the game has fallen back to ID 0. The guest loader at 51840 indexes an
+  array by ID. The Vita-only copy of code012.c reserves 102 offsets instead
+  of 74 at 517F0/517F4 to fit ID 101, adding 112 bytes per allocation.
+- Edit vita/ui/labels.txt to translate the overlay. Normal builds use the
+  checked-in bitmap subset and require no extra font tools. For new glyphs
+  run `python3 vita/tools/vita_ui.py --bake /path/to/NotoSansCJK-Bold.ttc`
+  with Pillow and Noto Sans CJK 2.004. Keep the font license in the VPK.
+  The graphics path uploads a 512×256 RGBA atlas (512 KiB) on first use,
+  then submits one quad per visible character with the existing 2D shader.
+  If the allocation fails the same masks can be drawn with rectangle spans.
+- A host check of the guest loader returned all eight captions, the legacy
+  English caption and the Russian fallback for unknown ID 999. The mock GL
+  test covered 144 overlay states in a single process. Twenty scripted level
+  starts ran for 360 gameplay ticks each and matched 0.20 guest budgets,
+  submitted triangle counts and saves. GPU rendering, real input and frame
+  times still require a device test.
+
+Skybean 2 at 960×544, mode 1, 600 frames per recording
+
+| Build | FPS | Median | P95 | Max | Over 33.33 ms |
+|---|---:|---:|---:|---:|---:|
+| 0.19 | 36.05 | 27.83 ms | 33.86 ms | 43.70 ms | 34 |
+| 0.20 | 36.96 | 27.30 ms | 31.63 ms | 48.72 ms | 12 |
+
+The routes differed. The median collision time increased by 66 µs with
+the speculative worker in 224 matched adjacent pairs within 0.20. Only
+52 pairs favored it. The median frame difference was +113 µs. Local
+native filtering now runs by default. Mesh, vertex and pixel jobs continue.
+The main thread ran for an estimated 99.6% of wall time during this capture.
+The worst frame (#166) spent 12.48 ms in the 2A0E4 group. Frames 173–180
+all exceeded 33.33 ms while guest_other grew. These are separate follow-up
+targets. The timer groups do not identify a single cause.
 
 ## 0.20 · Wave 2 · Collision filtering
 
@@ -110,16 +162,16 @@ ticks without crossing an input pump, maintains saved registers and stack
 scratch, and consumes 154 instructions. A changed function signature,
 short budget or unsafe mapping retains the original path.
 
-Build with `PROFILE=1 bash vita/build.sh`. Add `BBV_COLLISION_JOBS=0`
-to measure local filtering alone, or `BBV_COLLISION=0` to disable both
+Build with `PROFILE=1 bash vita/build.sh`. Add `BBV_COLLISION_JOBS=1`
+to opt into the worker comparison, or `BBV_COLLISION=0` to disable both
 collision shortcuts. The jobs also require `BBV_MESH=1` (default).
 Capture the same route in Skybean 2 with L + R + SELECT and compare
 the median, P95 and frames over 33.33 ms at the same clock settings.
 Use `python3 vita/tools/analyze_vita_profile.py FILE`.
 
-During a standard Profile recording, only the collision queue switches
+During a Profile recording with collision jobs enabled, the queue switches
 between local and worker-enabled filtering in a repeating ABBA order.
-Outside a recording the queue is enabled. The release build has no trial.
+The opt-in queue stays enabled between recordings. The release build has no trial.
 The `sweep_trial` field records 1 for local, 2 for worker enabled and 0
 when the experiment is off. The affinity test and builds without collision
 jobs do not alternate. Projection and pixel workers keep their usual policy.

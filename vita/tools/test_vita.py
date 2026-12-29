@@ -110,8 +110,36 @@ def check(work):
     assert start(wrong) is None
     assert not reader.ng_has_bad_skybean02()
     loc = expected["localization.bin"]
-    before, start_pos, extra, _, en = vita_ru.make(loc)
-    localized = {"localization.bin": loc[:before] + extra + loc[start_pos+en:] + loc[start_pos:start_pos+en]}
+    menu = vita_ru.port_titles()
+    _, _, keys, ids, names, _, original_blocks = vita_ru.unpack(loc)
+    assert keys[17] == "MI_MAIN_NGAGE"
+    assert menu[0] == "Port Settings" and len(ids) == 7
+    # Verify the bytes returned by C independently of the splice plan,
+    # including the English-first legacy layout on the exact same cache.
+    def check_titles(extended):
+        c.c_int.in_dll(ru_reader, "nga_lang_ru").value = int(extended)
+        length = c.c_size_t()
+        ptr = reader.ng_read(b"localization.bin", c.byref(length))
+        assert ptr and not reader.ng_raw_size(b"localization.bin", c.byref(n))
+        try:
+            raw = c.string_at(ptr, length.value)
+        finally:
+            free(ptr)
+        _, _, got_keys, got_ids, got_names, _, blocks = vita_ru.unpack(raw)
+        assert got_keys == keys and got_ids == (ids+[101] if extended else ids)
+        assert got_names == (["Русский"]+names[1:]+names[:1] if extended else names)
+        if extended:
+            assert blocks[0] == vita_ru.make(loc) and blocks[0][17] == "Настройки порта"
+        for i, source in enumerate(original_blocks):
+            expected_block = source.copy()
+            expected_block[17] = menu[ids[i]]
+            assert blocks[7 if extended and i == 0 else i] == expected_block
+        return raw
+
+    check_titles(False)
+    verify("FONT_MENU_SMALL.bin", expected["FONT_MENU_SMALL.bin"])
+    verify("FONT_MENU_MEDIUM.ntx", expected["FONT_MENU_MEDIUM.ntx"])
+    localized = {"localization.bin": check_titles(True)}
     for size in ("small", "medium"):
         extension = Path(f"vita/ru/{size}.glyphs").read_bytes()
         leaf = "FONT_MENU_" + size.upper()

@@ -1,7 +1,6 @@
 #include "ngage.h"
 #ifdef NGA_RU
 #include "ru.h"
-extern int nga_lang_ru;
 #endif
 #include <stdlib.h>
 #include <string.h>
@@ -132,7 +131,7 @@ static const Record *lookup(const char *name) {
 
 int ng_raw_size(const char *leaf, uint32_t *size) {
 #ifdef NGA_RU
-    if (nga_lang_ru && (!strcmp(leaf, "localization.bin") || !strncmp(leaf, "FONT_MENU_", 10))) return 0;
+    if (!strcmp(leaf, "localization.bin") || (nga_lang_ru && !strncmp(leaf, "FONT_MENU_", 10))) return 0;
 #endif
     const Record *r = lookup(leaf);
     if (!store || !r) return 0;
@@ -169,7 +168,7 @@ uint8_t *ng_read(const char *leaf, size_t *size) {
     }
     *size = len;
 #ifdef NGA_RU
-    return nga_lang_ru ? ru_localize(leaf, buf, size) : buf;
+    return ru_localize(leaf, buf, size);
 #else
     return buf;
 #endif

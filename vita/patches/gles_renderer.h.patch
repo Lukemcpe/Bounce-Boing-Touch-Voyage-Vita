@@ -1,5 +1,5 @@
 diff --git a/tools/armlift/gles_renderer.h b/tools/armlift/gles_renderer.h
-index d7748a7..a8cd0d1 100644
+index d7748a7..a153194 100644
 --- a/tools/armlift/gles_renderer.h
 +++ b/tools/armlift/gles_renderer.h
 @@ -5,6 +5,9 @@
@@ -796,7 +796,7 @@ index d7748a7..a8cd0d1 100644
 +            continue;
 +        }
 +#endif
- 
++
 +#ifdef BBV_GEOMETRY_JOBS
 +        /* A mixed draw ends the contiguous pending suffix. */
 +        if (bbv_pending) {
@@ -830,7 +830,7 @@ index d7748a7..a8cd0d1 100644
 +                if (tvz[k] <= 1.0f) { use_view_proj = 0; break; }
 +            }
 +        }
-+
+ 
 +        /* Smooth packed colour and texture coordinates are normalized in
 +           the vertex shader. Flat-shaded averages stay in the CPU path. */
 +        int gpu_lum = gpu_view && use_view_proj && has_lit && smooth && !rgb_lit && !has_tex;
@@ -954,16 +954,44 @@ index d7748a7..a8cd0d1 100644
                          }
                      }
                      if (is_bounce_pupil) {
-@@ -1202,7 +1635,7 @@ static void gles_submit_nr_tris(Context *ctx, uint32_t fb_addr, uint32_t fb_w, u
+@@ -1202,12 +1635,18 @@ static void gles_submit_nr_tris(Context *ctx, uint32_t fb_addr, uint32_t fb_w, u
  }
  
  /* Colored-rect batcher for the GLES2 Tab Settings overlay. */
 -#define GLES_UI_MAX_VERTS 16384
++#ifdef NGA_RU
++#include "ui/atlas.h"
++#endif
 +#define GLES_UI_MAX_VERTS 32768
  static GlesVert gles_ui_verts[GLES_UI_MAX_VERTS];
  static int gles_ui_count;
  static int gles_ui_w = 480, gles_ui_h = 640;
-@@ -1397,7 +1830,7 @@ static void gles_ensure_touch_icons(void) {
+ 
+ static void gles_ui_begin(int win_w, int win_h) {
++#ifdef NGA_RU
++    bbv_prepare_font();
++#endif
+     gles_ui_w = win_w > 0 ? win_w : 480;
+     gles_ui_h = win_h > 0 ? win_h : 640;
+     gles_ui_count = 0;
+@@ -1240,7 +1679,16 @@ static void gles_ui_flush(void) {
+     glDisable(GL_CULL_FACE);
+     glEnable(GL_BLEND);
+     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
++#ifdef NGA_RU
++    if (bbv_ui_tex) {
++        glActiveTexture(GL_TEXTURE0);
++        glBindTexture(GL_TEXTURE_2D, bbv_ui_tex);
++        glUniform1i(gles_2d_u_tex, 0);
++    }
++    glUniform1i(gles_2d_u_use_tex, bbv_ui_tex != 0);
++#else
+     glUniform1i(gles_2d_u_use_tex, 0);
++#endif
+     glUniform3f(gles_2d_u_tint, 0.0f, 0.0f, 0.0f);
+     glEnableVertexAttribArray(0);
+     glEnableVertexAttribArray(1);
+@@ -1397,7 +1845,7 @@ static void gles_ensure_touch_icons(void) {
      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -972,7 +1000,7 @@ index d7748a7..a8cd0d1 100644
      free(rgba);
  }
  
-@@ -1483,7 +1916,7 @@ static void gles_ensure_ctrl_icons(void) {
+@@ -1483,7 +1931,7 @@ static void gles_ensure_ctrl_icons(void) {
                  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
                  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
                  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -981,7 +1009,7 @@ index d7748a7..a8cd0d1 100644
              }
              free(idxs);
              free(rgba);
-@@ -1530,6 +1963,7 @@ static void gles_ui_draw_ctrl_icon(int idx, float x, float y, float w, float h,
+@@ -1530,6 +1978,7 @@ static void gles_ui_draw_ctrl_icon(int idx, float x, float y, float w, float h,
  #endif
  
  static GLuint gles_get_2d_texture(Context *ctx, uint32_t pixels, uint32_t w, uint32_t h) {
@@ -989,7 +1017,7 @@ index d7748a7..a8cd0d1 100644
      if (!pixels || w == 0 || h == 0 || w > 1024 || h > 1024) return 0;
      gles_2d_tex_tick++;
  
-@@ -1582,7 +2016,7 @@ static GLuint gles_get_2d_texture(Context *ctx, uint32_t pixels, uint32_t w, uin
+@@ -1582,7 +2031,7 @@ static GLuint gles_get_2d_texture(Context *ctx, uint32_t pixels, uint32_t w, uin
      }
  
      glBindTexture(GL_TEXTURE_2D, e->gl_tex);
@@ -998,7 +1026,7 @@ index d7748a7..a8cd0d1 100644
      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, want_lin ? GL_LINEAR : GL_NEAREST);
-@@ -1598,6 +2032,7 @@ static GLuint gles_get_2d_texture(Context *ctx, uint32_t pixels, uint32_t w, uin
+@@ -1598,6 +2047,7 @@ static GLuint gles_get_2d_texture(Context *ctx, uint32_t pixels, uint32_t w, uin
  }
  
  static void gles_submit_2d_sprite(Context *ctx, uint32_t fb_addr, uint32_t fb_w, uint32_t fb_h) {
@@ -1006,7 +1034,7 @@ index d7748a7..a8cd0d1 100644
      if (!gles_ready || !gles_enabled || !fb_addr) return;
      if (gles_2d_sprite_count >= GLES_MAX_2D_SPRITES) return;
  
-@@ -1923,6 +2358,7 @@ static void gles_draw_transition_overlay(uint32_t lw, uint32_t lh) {
+@@ -1923,6 +2373,7 @@ static void gles_draw_transition_overlay(uint32_t lw, uint32_t lh) {
  
  /* Composite current frame (3D HD FBO + 2D HUD, or pure 2D) onto the default window framebuffer. */
  static void gles_composite_to_screen(Context *ctx, SDL_Window *win, uint32_t fb_addr, uint32_t lw, uint32_t lh, int upload_2d) {
@@ -1014,7 +1042,7 @@ index d7748a7..a8cd0d1 100644
      if (!gles_ready) return;
      gles_flush_batch();
      if (gles_discard_fb && gles_frame_tris > 0 && gles_fbo) {
-@@ -1959,51 +2395,118 @@ static void gles_composite_to_screen(Context *ctx, SDL_Window *win, uint32_t fb_
+@@ -1959,51 +2410,118 @@ static void gles_composite_to_screen(Context *ctx, SDL_Window *win, uint32_t fb_
      }
      glViewport(vx, vy, vw, vh);
  
@@ -1158,7 +1186,7 @@ index d7748a7..a8cd0d1 100644
              while (i < npix) {
                  uint32_t a = fb_addr + i * 2u;
                  uint32_t off = a & (PAGE_SIZE - 1u);
-@@ -2013,11 +2516,7 @@ static void gles_composite_to_screen(Context *ctx, SDL_Window *win, uint32_t fb_
+@@ -2013,11 +2531,7 @@ static void gles_composite_to_screen(Context *ctx, SDL_Window *win, uint32_t fb_
                      if (chunk > npix - i) chunk = npix - i;
                      const uint16_t *src16 = (const uint16_t *)(rp + off);
                      uint32_t *out32 = rgba_2d + i;
@@ -1171,7 +1199,7 @@ index d7748a7..a8cd0d1 100644
                      i += chunk;
                  } else {
                      uint16_t px = (uint16_t)(host_read8(ctx, a) | ((uint16_t)host_read8(ctx, a + 1u) << 8));
-@@ -2040,10 +2539,20 @@ static void gles_composite_to_screen(Context *ctx, SDL_Window *win, uint32_t fb_
+@@ -2040,10 +2554,20 @@ static void gles_composite_to_screen(Context *ctx, SDL_Window *win, uint32_t fb_
                  has_2d_overlay = 1;
              }
          }

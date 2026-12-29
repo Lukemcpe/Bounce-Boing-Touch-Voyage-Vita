@@ -28,7 +28,11 @@ void bbv_prof_request(void);
 void bbv_scene_mark(uint32_t pc);
 #define BBV_SCENE_MARK(pc) do { if (bbv_prof_active) bbv_scene_mark(pc); } while (0)
 int bbv_prof_should_tick(void);
-const char *bbv_prof_status(void);
+enum {
+    BBV_CAPTURE_IDLE, BBV_CAPTURE_RECORD, BBV_CAPTURE_EMPTY, BBV_CAPTURE_LIMIT,
+    BBV_CAPTURE_ERROR, BBV_CAPTURE_SAVED, BBV_CAPTURE_RESTART
+};
+int bbv_prof_status(unsigned *slot);
 void bbv_prof_pause(void);
 void bbv_prof_frame(uint32_t scene, int gameplay, unsigned fps_mode,
                     uint32_t heap, uint32_t tris, uint32_t sprites,

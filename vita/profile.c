@@ -56,7 +56,8 @@ unsigned bbv_pickup_hits,bbv_gpu_tris,bbv_lum_tris,bbv_affine_calls,bbv_vertex_r
 static Hot hot[HOT_SIZE];
 static uint32_t capture_tick, lost, samples, stride, count, epoch, phase;
 static uint64_t last, frame_start, swap_tick;
-static char status[68] = "PROFILE: L+R+SELECT";
+static int status = BBV_CAPTURE_IDLE;
+static unsigned saved_slot;
 static int requested, paused;
 static char level[48] = "unknown";
 static atomic_uint audio_missing;
@@ -119,7 +120,7 @@ void bbv_prof_leave(BbvScope *s) {
 }
 void bbv_prof_request(void) { requested = 1; }
 int bbv_prof_should_tick(void) { return bbv_prof_active || requested; }
-const char *bbv_prof_status(void) { return status; }
+int bbv_prof_status(unsigned *slot) { *slot = saved_slot; return status; }
 void bbv_prof_pause(void) {
     if (!bbv_prof_active) return;
     paused=1;
@@ -179,12 +180,12 @@ static void start(void) {
     trial_begin();
 #endif
     last=frame_start=swap_tick=now_us();
-    strcpy(status,"PROFILE: RECORDING");
+    status = BBV_CAPTURE_RECORD;
     bbv_prof_active=1;
 }
 static void export_capture(void) {
     bbv_prof_active=0; /* No I/O takes place while collecting frames. */
-    if (!count) { strcpy(status,"PROFILE: NO FRAMES"); return; }
+    if (!count) { status = BBV_CAPTURE_EMPTY; return; }
     char path[128], tmp[144];
     unsigned slot;
     for (slot=1;slot<=9999;slot++) {
@@ -192,11 +193,11 @@ static void export_capture(void) {
         snprintf(path,sizeof path,NGA_ROOT "/profile-%04u.csv",slot);
         if (sceIoGetstat(path,&st)<0) break;
     }
-    if (slot>9999) { strcpy(status,"PROFILE: FILE LIMIT"); return; }
+    if (slot>9999) { status = BBV_CAPTURE_LIMIT; return; }
     snprintf(tmp,sizeof tmp,"%s.tmp",path);
     FILE *f=fopen(tmp,"w");
-    if (!f) { strcpy(status,"PROFILE: WRITE ERROR"); return; }
-    fprintf(f,"# BBV profile 1, build=0.20-wave2, frames=%u, dispatch_stride=%u, dropped_samples=%u, total_samples=%u\n",count,SAMPLE_STRIDE,lost,samples);
+    if (!f) { status = BBV_CAPTURE_ERROR; return; }
+    fprintf(f,"# BBV profile 1, build=0.21-wave2, frames=%u, dispatch_stride=%u, dropped_samples=%u, total_samples=%u\n",count,SAMPLE_STRIDE,lost,samples);
     fprintf(f,"frame,level,scene,gameplay,fps_mode,frame_us,telemetry_us");
     for (unsigned p=0;p<BBV_PHASES;p++) fprintf(f,",%s_us",phase_name[p]);
     fprintf(f,",tris,sprites,workers,width,height,heap_bytes,upload_calls,upload_bytes,asset_calls,asset_bytes,worker_sum_us,audio_missing_samples,vram_total,vram_free,main_run_clocks_low,main_run_valid,vblank,flux_valid,flux_interval_us,draw_calls,indices,layout_hits,layout_misses,skipped_programs,skipped_textures,skipped_streams,shader_compiles,vertices_fast,vertices_fallback,zero_calls,cpu_mhz,gpu_mhz,bus_mhz,xbar_mhz,pickup_hits,gpu_tris,lum_tris,affine_calls,vertex_reuses,fast_tris");
@@ -227,8 +228,8 @@ static void export_capture(void) {
     fprintf(f,"# dispatch samples (not function CPU time; direct calls are invisible)\npc,samples\n");
     for (unsigned i=0;i<HOT_SIZE;i++) if (hot[i].count) fprintf(f,"%08x,%u\n",hot[i].pc,hot[i].count);
     int failed=ferror(f); if (fclose(f)) failed=1;
-    if (!failed && !vita_replace_file(tmp,path)) snprintf(status,sizeof status,"PROFILE: SAVED %04u",slot);
-    else strcpy(status,"PROFILE: WRITE ERROR");
+    if (!failed && !vita_replace_file(tmp,path)) { saved_slot = slot; status = BBV_CAPTURE_SAVED; }
+    else status = BBV_CAPTURE_ERROR;
 }
 void bbv_prof_frame(uint32_t scene,int gameplay,unsigned mode,uint32_t heap,
                    uint32_t tris,uint32_t sprites,unsigned workers,unsigned width,unsigned height) {
@@ -299,7 +300,7 @@ void bbv_prof_frame(uint32_t scene,int gameplay,unsigned mode,uint32_t heap,
             bbv_sweep_trial=0;
             export_capture();
 #ifdef BBV_AFFINITY_TEST
-            if (trial_pinned) strcpy(status,"PROFILE: RESTART TO RESTORE CPU MASK");
+            if (trial_pinned) status = BBV_CAPTURE_RESTART;
 #endif
             return;
         }

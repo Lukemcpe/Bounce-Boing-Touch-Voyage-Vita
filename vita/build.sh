@@ -32,6 +32,7 @@ arm-vita-eabi-nm "$FLUXGL/libvitaGL.a" | grep ' T vglGetFrameProfile$' >/dev/nul
 }
 python3 vita/tools/vita_index.py "$out/ngage_index.h"
 python3 vita/tools/vita_ru.py "$out/ru_strings.h"
+python3 vita/tools/vita_ui.py "$out"
 flags=(-mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -ffp-contract=off -fno-math-errno -fno-strict-aliasing)
 objects=()
 direct_flags=()
@@ -76,6 +77,7 @@ queue_private() {
     objects+=("$obj")
     local header=$tool
     if [[ $tool == probe_calls ]]; then header=profile; fi
+    if [[ $tool == locale_table ]]; then header=ru; fi
     if private_fresh "$obj" "$src" "$game"/{recomp,functions}.h vita/build.sh "vita/$tool.py" "vita/$header.h"; then
         return
     fi
@@ -96,6 +98,7 @@ compile_image() {
                 fi ;;
                 code004.c) queue_private "$file" fade -O2; continue ;;
                 code008.c) queue_private "$file" menu_span -O2; continue ;;
+                code012.c) queue_private "$file" locale_table -O3; continue ;;
                 code005.c) if [[ ${PROFILE:-0} == 1 || ${BBV_DIRECT:-1} == 1 ]]; then
                     queue_private "$file" probe_calls -O3; continue
                 fi ;;
@@ -143,7 +146,7 @@ if [[ ${BBV_GEOMETRY_JOBS:-1} == 1 ]]; then direct_flags+=(-DBBV_GEOMETRY_JOBS);
 if [[ ${BBV_MESH:-1} == 1 ]]; then direct_flags+=(-DBBV_MESH); fi
 if [[ ${BBV_DOT:-1} == 1 ]]; then direct_ids+=(000D1A7C 000D1AC8); direct_flags+=(-DBBV_DOT); fi
 if [[ ${BBV_GPU_BIAS:-1} == 1 ]]; then direct_flags+=(-DBBV_GPU_BIAS); fi
-if [[ ${BBV_COLLISION_JOBS:-1} == 1 && ${BBV_MESH:-1} == 1 && ${BBV_COLLISION:-1} == 1 ]]; then
+if [[ ${BBV_COLLISION_JOBS:-0} == 1 && ${BBV_MESH:-1} == 1 && ${BBV_COLLISION:-1} == 1 ]]; then
     direct_flags+=(-DBBV_COLLISION_JOBS)
 fi
 for src in vita/{platform,audio,ngage,ru,fast_math,collision}.c "$out/runtime/harness.c" "${profile_src[@]}"; do
@@ -172,9 +175,9 @@ arm-vita-eabi-size "$out/bounce.elf"
 arm-vita-eabi-strip --strip-debug "$out/bounce.elf"
 vita-elf-create "$out/bounce.elf" "$out/bounce.velf"
 vita-make-fself -c "$out/bounce.velf" "$out/eboot.bin"
-vita-mksfoex -s TITLE_ID=LKBB00001 -s APP_VER=00.20 "Bounce Boing Touch Voyage" "$out/param.sfo"
-vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.20.vpk"
-if [[ ${PROFILE:-0} == 1 ]]; then vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.20-Profile.vpk"; fi
+vita-mksfoex -s TITLE_ID=LKBB00001 -s APP_VER=00.21 "Bounce Boing Touch Voyage" "$out/param.sfo"
+vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.21.vpk"
+if [[ ${PROFILE:-0} == 1 ]]; then vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.21-Profile.vpk"; fi
 if [[ ${BBV_AFFINITY_TEST:-0} == 1 ]]; then vpk="${vpk%-Profile.vpk}-Affinity.vpk"; fi
 art=()
 art_dir="${VITA_ART_DIR:-vita/sce_sys}"
@@ -200,6 +203,7 @@ else
     with_touch=0
 fi
 art+=(-a "vita/ru/DejaVu-LICENSE.txt=licenses/DejaVu-LICENSE.txt")
+art+=(-a "vita/ui/OFL.txt=licenses/BBV-UI-OFL.txt")
 for file in COPYING COPYING.LESSER CREDITS.md VITARENDER-UNLICENSE.txt; do
     art+=(-a "$FLUXGL/$file=licenses/FluxGL/$file")
 done
@@ -218,6 +222,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     images = {"sce_sys/icon0.png": (128,128), "sce_sys/pic0.png": (960,544),
               area+"bg0.png": (840,500), area+"startup.png": (280,158)}
     expected.add("licenses/DejaVu-LICENSE.txt")
+    expected.add("licenses/BBV-UI-OFL.txt")
     expected.update("licenses/FluxGL/"+p for p in ("COPYING", "COPYING.LESSER", "CREDITS.md", "VITARENDER-UNLICENSE.txt"))
     if sys.argv[2] == "1":
         expected.update(images)
@@ -228,7 +233,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
         for path, dims in images.items():
             if struct.unpack(">IIBB", z.read(path)[16:26]) != (*dims, 8, 3):
                 raise SystemExit("Unexpected indexed PNG header: "+path)
-    if b"00.20" not in z.read("sce_sys/param.sfo"):
+    if b"00.21" not in z.read("sce_sys/param.sfo"):
         raise SystemExit("Unexpected version")
     if z.testzip() or {p.filename for p in z.infolist() if not p.is_dir()} != expected:
         raise SystemExit("Unexpected VPK contents")

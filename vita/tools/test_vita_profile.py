@@ -75,8 +75,11 @@ int vita_replace_file(const char *a,const char *b) { return rename(a,b); }
 static void frame(void) { bbv_prof_frame(0xf1234,1,0,100,300,2,2,960,544); }
 int main(void) {
     mkdir("ux0:data",0700); mkdir(NGA_ROOT,0700);
+    unsigned slot;
+    assert(bbv_prof_status(&slot)==BBV_CAPTURE_IDLE);
     bbv_prof_asset("skybean_level01.hgr",100);
     bbv_prof_request(); frame(); assert(bbv_prof_active);
+    assert(bbv_prof_status(&slot)==BBV_CAPTURE_RECORD);
     extern unsigned bbv_zero_calls; bbv_zero_calls=1234;
     extern unsigned bbv_batched_calls,bbv_vector_calls,bbv_job_vertices;
     extern unsigned bbv_dot_calls,bbv_mesh_sent,bbv_mesh_uses,bbv_ortho_calls;
@@ -108,6 +111,7 @@ int main(void) {
     bbv_prof_request(); frame(); assert(bbv_prof_active);
     for (int i=0;i<600;i++) {tick+=33334; frame();}
     assert(!bbv_prof_active);
+    assert(bbv_prof_status(&slot)==BBV_CAPTURE_SAVED && slot==2);
     assert(access(NGA_ROOT "/profile-0002.csv",F_OK)==0);
     extern unsigned bbv_sweep_trial;
     assert(!bbv_sweep_trial);
