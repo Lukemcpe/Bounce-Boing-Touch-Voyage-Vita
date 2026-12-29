@@ -1,5 +1,5 @@
 diff --git a/tools/armlift/harness.c b/tools/armlift/harness.c
-index 36abe12..e72bf3c 100644
+index 36abe12..c463cce 100644
 --- a/tools/armlift/harness.c
 +++ b/tools/armlift/harness.c
 @@ -4,6 +4,13 @@
@@ -260,15 +260,15 @@ index 36abe12..e72bf3c 100644
      case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return "RIGHT";
      default: return "BTN";
 +#endif
-     }
- }
++    }
++}
 +#ifdef NGA_RU
 +static const char *bbv_guest_button(int btn) {
 +    unsigned lang = bbv_ui_language();
 +    if (lang == 5) {
 +        if (btn == SDL_GAMEPAD_BUTTON_EAST) return "Círculo";
 +        if (btn == SDL_GAMEPAD_BUTTON_NORTH) return "Triángulo";
-+    }
+     }
 +    if (lang >= 6) {
 +        switch (btn) {
 +        case SDL_GAMEPAD_BUTTON_EAST: return "O";
@@ -281,7 +281,7 @@ index 36abe12..e72bf3c 100644
 +        }
 +    }
 +    return nga_gp_btn_name(btn);
-+}
+ }
 +#endif
  static int nga_in_all_levels_hook = 0;
  static int nga_in_death_scene_hook = 0;
@@ -420,7 +420,114 @@ index 36abe12..e72bf3c 100644
      uint32_t usable = (size + 7u) & ~7u;
      uint32_t total = usable + 8u;
      if (total > HEAP_SIZE || harness->heap_next > HEAP_SIZE - total) fail("guest heap exhausted", size);
-@@ -2907,7 +3072,7 @@ static void hle_import(Context *ctx, const ImportInfo *import) {
+@@ -1967,6 +2132,46 @@ static void guest_utf16_sprintf(Context *ctx, uint32_t dest, uint32_t size, uint
+     ctx->r[0] = n;
+ }
+ 
++static void bbv_libc_isdigit(Context *ctx) {
++    /* isdigit (decomp thunk 0xB8): the double parser FUN_000662E4 tests
++       every char through here. Always-0 ended the digit scan
++       immediately, every parsed number became 0.0, and the particle
++       validator threw the loader thread into the fatal 671F4/63680
++       error-format recursion. */
++    int c = (int)(ctx->r[0] & 0xff);
++    ctx->r[0] = (c >= '0' && c <= '9') ? 1u : 0u;
++}
++static void bbv_libc_isspace(Context *ctx) {
++    /* isspace (manual port thunk 0xBE): the .prs comment stripper in
++       FUN_0006DA10 tests each char through here. Always-0 broke the
++       whitespace skip, shifted the parse, and sent the property parser
++       into the fatal 671F4/63680 error-format recursion. */
++    int c = (int)(ctx->r[0] & 0xff);
++    ctx->r[0] = (c == ' ' || c == '\t' || c == '\n' || c == '\r' ||
++                 c == '\v' || c == '\f') ? 1u : 0u;
++}
++static void bbv_libc_strcmp(Context *ctx) {
++    /* Label says fprintf, but every observed call site passes two C
++       strings and branches on equality (format detection in FUN_0006F484,
++       qsort/binary-search comparators, BASEMAP checks). The manual port
++       proved the same thunk is strcmp (src/organs/ngage_libc.cpp
++       thunk_EXT_FUN_0000015e). Trust call shape over the table label. */
++    uint32_t left = ctx->r[0], right = ctx->r[1];
++    int diff = 0;
++    for (uint32_t i = 0; i < 4096; i++) {
++        int a = host_read8(ctx, left + i), b = host_read8(ctx, right + i);
++        if (a != b || !a) { diff = a - b; break; }
++    }
++    ctx->r[0] = (uint32_t)diff;
++}
++static void bbv_libc_tolower(Context *ctx) {
++    /* tolower: FUN_0006F484 lowercases the 3-char extension before the
++       strcmp chain; without it "ait" never matches and the game takes
++       the unsupported-format error path. */
++    int c = (int)(ctx->r[0] & 0xff);
++    if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
++    ctx->r[0] = (uint32_t)c;
++}
+ static void hle_import(Context *ctx, const ImportInfo *import) {
+     static int libm_tr = -1;
+     if (libm_tr < 0) libm_tr = getenv("HLE_LIBM_TRACE") != NULL;
+@@ -2242,23 +2447,11 @@ static void hle_import(Context *ctx, const ImportInfo *import) {
+         return;
+     }
+     if (!strcmp(import->dll, "libc") && import->ordinal == 185) {
+-        /* isdigit (decomp thunk 0xB8): the double parser FUN_000662E4 tests
+-           every char through here. Always-0 ended the digit scan
+-           immediately, every parsed number became 0.0, and the particle
+-           validator threw the loader thread into the fatal 671F4/63680
+-           error-format recursion. */
+-        int c = (int)(ctx->r[0] & 0xff);
+-        ctx->r[0] = (c >= '0' && c <= '9') ? 1u : 0u;
++        bbv_libc_isdigit(ctx);
+         return;
+     }
+     if (!strcmp(import->dll, "libc") && import->ordinal == 191) {
+-        /* isspace (manual port thunk 0xBE): the .prs comment stripper in
+-           FUN_0006DA10 tests each char through here. Always-0 broke the
+-           whitespace skip, shifted the parse, and sent the property parser
+-           into the fatal 671F4/63680 error-format recursion. */
+-        int c = (int)(ctx->r[0] & 0xff);
+-        ctx->r[0] = (c == ' ' || c == '\t' || c == '\n' || c == '\r' ||
+-                     c == '\v' || c == '\f') ? 1u : 0u;
++        bbv_libc_isspace(ctx);
+         return;
+     }
+     if (!strcmp(import->dll, "euser") && import->ordinal == 613) {
+@@ -2310,12 +2503,7 @@ static void hle_import(Context *ctx, const ImportInfo *import) {
+         return;
+     }
+     if (!strcmp(import->dll, "libc") && import->ordinal == 401) {
+-        /* tolower: FUN_0006F484 lowercases the 3-char extension before the
+-           strcmp chain; without it "ait" never matches and the game takes
+-           the unsupported-format error path. */
+-        int c = (int)(ctx->r[0] & 0xff);
+-        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+-        ctx->r[0] = (uint32_t)c;
++        bbv_libc_tolower(ctx);
+         return;
+     }
+     if (!strcmp(import->dll, "libc") && import->ordinal == 348) {
+@@ -2373,18 +2561,7 @@ static void hle_import(Context *ctx, const ImportInfo *import) {
+         return;
+     }
+     if (!strcmp(import->dll, "libc") && import->ordinal == 350) {
+-        /* Label says fprintf, but every observed call site passes two C
+-           strings and branches on equality (format detection in FUN_0006F484,
+-           qsort/binary-search comparators, BASEMAP checks). The manual port
+-           proved the same thunk is strcmp (src/organs/ngage_libc.cpp
+-           thunk_EXT_FUN_0000015e). Trust call shape over the table label. */
+-        uint32_t left = ctx->r[0], right = ctx->r[1];
+-        int diff = 0;
+-        for (uint32_t i = 0; i < 4096; i++) {
+-            int a = host_read8(ctx, left + i), b = host_read8(ctx, right + i);
+-            if (a != b || !a) { diff = a - b; break; }
+-        }
+-        ctx->r[0] = (uint32_t)diff;
++        bbv_libc_strcmp(ctx);
+         return;
+     }
+     if (!strcmp(import->dll, "BBVdl") && import->ordinal == 1) { ctx->r[0] = 0; return; }
+@@ -2907,7 +3084,7 @@ static void hle_import(Context *ctx, const ImportInfo *import) {
              uint32_t doff = dst & (PAGE_SIZE - 1u), soff = src & (PAGE_SIZE - 1u);
              uint32_t chunk = PAGE_SIZE - (doff > soff ? doff : soff);
              if (chunk > count) chunk = count;
@@ -429,7 +536,7 @@ index 36abe12..e72bf3c 100644
              dst += chunk; src += chunk; count -= chunk;
          }
          return;
-@@ -2931,7 +3096,7 @@ static void hle_import(Context *ctx, const ImportInfo *import) {
+@@ -2931,7 +3108,7 @@ static void hle_import(Context *ctx, const ImportInfo *import) {
                  uint32_t doff = dst & (PAGE_SIZE - 1u), soff = src & (PAGE_SIZE - 1u);
                  uint32_t chunk = PAGE_SIZE - (doff > soff ? doff : soff);
                  if (chunk > count) chunk = count;
@@ -438,7 +545,7 @@ index 36abe12..e72bf3c 100644
                  dst += chunk; src += chunk; count -= chunk;
              }
          }
-@@ -3040,6 +3205,7 @@ static void hle_switch8(Context *ctx) {
+@@ -3040,6 +3217,7 @@ static void hle_switch8(Context *ctx) {
  static int nga_dirty;
  /* TEMP diagnosis for flicker (remove before P4 done): per-slot histogram. */
  static void import_stub(Context *ctx) {
@@ -446,7 +553,7 @@ index 36abe12..e72bf3c 100644
      static int throw_tr = -1, loopimp_tr = -1;
      if (UNLIKELY(throw_tr < 0)) {
          throw_tr = getenv("HLE_THROW_TRACE") != NULL;
-@@ -3099,7 +3265,7 @@ static void import_stub(Context *ctx) {
+@@ -3099,7 +3277,7 @@ static void import_stub(Context *ctx) {
  
  static SDL_Window *nga_window;
  static SDL_Gamepad *nga_gamepad;
@@ -455,7 +562,7 @@ index 36abe12..e72bf3c 100644
  static int nga_pending_resize;
  static uint32_t nga_last_present;
  static int nga_window_failed;
-@@ -3880,6 +4046,17 @@ static void nga_tutorial_text_trampoline(Context *ctx) {
+@@ -3880,6 +4058,17 @@ static void nga_tutorial_text_trampoline(Context *ctx) {
              snprintf(rep, sizeof(rep), "\xE2\x97\x84\xE2\x96\xBA Swipe / Tap");
          }
      }
@@ -473,7 +580,7 @@ index 36abe12..e72bf3c 100644
  #else
      /* PC: keyboard-only tutorial prompts with native icon glyphs. */
      {
-@@ -3924,6 +4101,10 @@ static void nga_tutorial_text_trampoline(Context *ctx) {
+@@ -3924,6 +4113,10 @@ static void nga_tutorial_text_trampoline(Context *ctx) {
          snprintf(out, sizeof(out), "%.*s%s%s", (int)pre_len, raw, rep, p_close + 1);
      }
      if (is_cannon && jump_rep[0]) {
@@ -484,7 +591,7 @@ index 36abe12..e72bf3c 100644
          char *pj = strstr(out, "Shoot with jump key.");
          if (pj) {
              char tmp[480];
-@@ -4299,7 +4480,7 @@ static void nga_sync_window_size(void) {
+@@ -4299,7 +4492,7 @@ static void nga_sync_window_size(void) {
  }
  
  static void nga_prefer_discrete_gpu(void) {
@@ -493,7 +600,7 @@ index 36abe12..e72bf3c 100644
      return;
  #else
      const char *dgpu = getenv("NGA_DGPU");
-@@ -4319,6 +4500,7 @@ static void nga_prefer_discrete_gpu(void) {
+@@ -4319,6 +4512,7 @@ static void nga_prefer_discrete_gpu(void) {
  #endif
  }
  
@@ -501,7 +608,7 @@ index 36abe12..e72bf3c 100644
  static int nga_port_settings_path(char *out, size_t out_cap) {
      const char *dis = getenv("NGA_SAVE_DISABLE");
      if (dis && dis[0] && dis[0] != '0') return 0;
-@@ -4368,6 +4550,7 @@ static void nga_port_settings_load(void) {
+@@ -4368,6 +4562,7 @@ static void nga_port_settings_load(void) {
          else if (!strcmp(key, "keep_cam_dist")) nga_keep_cam_dist = val ? 1 : 0;
          else if (!strcmp(key, "fps_mode") && val >= 0 && val <= 4) nga_fps_mode = val;
          else if (!strcmp(key, "audio_muted")) nga_audio_muted = val ? 1 : 0;
@@ -509,7 +616,7 @@ index 36abe12..e72bf3c 100644
          else if (!strcmp(key, "cheat_all_levels")) nga_cheat_all_levels = val ? 1 : 0;
          else if (!strcmp(key, "cheat_inf_health")) nga_cheat_inf_health = val ? 1 : 0;
          else if (!strcmp(key, "cheat_speed_mult") && val >= 10 && val <= 50) nga_cheat_speed_mult = val;
-@@ -4396,7 +4579,7 @@ static void nga_port_settings_load(void) {
+@@ -4396,7 +4591,7 @@ static void nga_port_settings_load(void) {
          gles_tex_linear = 1;
          nga_filter_linear = 1;
          nga_keep_cam_dist = 1;
@@ -518,7 +625,7 @@ index 36abe12..e72bf3c 100644
      } else if (nga_gfx_mode == 1) {
          gles_enabled = 1;
          gles_res_preset = 0;
-@@ -4426,6 +4609,7 @@ static void nga_port_settings_save(void) {
+@@ -4426,6 +4621,7 @@ static void nga_port_settings_save(void) {
              "keep_cam_dist=%d\n"
              "fps_mode=%d\n"
              "audio_muted=%d\n"
@@ -526,7 +633,7 @@ index 36abe12..e72bf3c 100644
              "cheat_all_levels=%d\n"
              "cheat_inf_health=%d\n"
              "cheat_speed_mult=%d\n"
-@@ -4441,7 +4625,7 @@ static void nga_port_settings_save(void) {
+@@ -4441,7 +4637,7 @@ static void nga_port_settings_save(void) {
              "touch_mode_chosen=%d\n",
              nga_gfx_mode,
              gles_enabled, gles_res_preset, gles_persp_fix, gles_tex_linear,
@@ -535,7 +642,7 @@ index 36abe12..e72bf3c 100644
              nga_cheat_all_levels, nga_cheat_inf_health, nga_cheat_speed_mult, nga_cheat_jump_mult,
              nga_touch_mode,
              nga_gyro_lr_deg, nga_gyro_fb_deg, nga_gyro_move_dz,
-@@ -4523,7 +4707,7 @@ static void nga_ensure_window(void) {
+@@ -4523,7 +4719,7 @@ static void nga_ensure_window(void) {
  #endif
          nga_window = SDL_CreateWindow("Bounce Boing Touch Voyage (OpenGL ES)", init_w, init_h, flags);
          if (!nga_window) { fprintf(stderr, "sdl: window failed (%s), continuing headless\n", SDL_GetError()); nga_window_failed = 1; return; }
@@ -544,7 +651,7 @@ index 36abe12..e72bf3c 100644
          {
              SDL_Surface *icon_surf = SDL_CreateSurfaceFrom(
                  NGA_APP_ICON_W, NGA_APP_ICON_H,
-@@ -4543,7 +4727,17 @@ static void nga_ensure_window(void) {
+@@ -4543,7 +4739,17 @@ static void nga_ensure_window(void) {
              SDL_SyncWindow(nga_window);
          }
          nga_sync_window_size();
@@ -563,7 +670,7 @@ index 36abe12..e72bf3c 100644
          nga_logf("gles: vendor=\"%s\" renderer=\"%s\" fbo=%ux%u",
                   gles_vendor_name, gles_renderer_name, gles_fbo_w, gles_fbo_h);
          {
-@@ -4596,7 +4790,22 @@ static uint32_t nga_scancode_to_ngi(SDL_Scancode sc) {
+@@ -4596,7 +4802,22 @@ static uint32_t nga_scancode_to_ngi(SDL_Scancode sc) {
      }
  }
  
@@ -587,7 +694,7 @@ index 36abe12..e72bf3c 100644
     0 when a Menu, WorldMap, PopupScene, or Cutscene is on top. */
  static int nga_in_gameplay(void) {
      uint32_t app = guest_read32(0x00400058u);
-@@ -4611,24 +4820,17 @@ static int nga_in_gameplay(void) {
+@@ -4611,24 +4832,17 @@ static int nga_in_gameplay(void) {
      return (top != 0u && top == game_sc);
  }
  
@@ -617,7 +724,7 @@ index 36abe12..e72bf3c 100644
      uint32_t vt = guest_read32(top);
      if (vt == 0x000F0844u || vt == 0x000F083Cu ||   /* WorldMap */
          vt == 0x000F0460u || vt == 0x000F0458u)     /* LoadingScreenScene */
-@@ -4659,7 +4861,7 @@ static int nga_enter_should_press_lsk(void) {
+@@ -4659,7 +4873,7 @@ static int nga_enter_should_press_lsk(void) {
      uint32_t top = guest_read32(sarr + (nsc - 1u) * 4u);
      if (!top) return 0;
      /* PopupScene (vtbl 0xEFDC8): always confirm with LSK ("Ok"). */
@@ -626,7 +733,7 @@ index 36abe12..e72bf3c 100644
      uint32_t menu_sc = guest_read32(gfm + 0x140u);
      if (top != menu_sc) return 0;
      uint32_t cur_scr = guest_read32(menu_sc + 0x80u);
-@@ -4670,11 +4872,53 @@ static int nga_enter_should_press_lsk(void) {
+@@ -4670,11 +4884,53 @@ static int nga_enter_should_press_lsk(void) {
      return guest_read32(sk_arr) != 0u;
  }
  
@@ -680,7 +787,7 @@ index 36abe12..e72bf3c 100644
      guest_write32(ctx->r[13], ngi_key);
      ctx->r[1] = 0; ctx->r[2] = 0; ctx->r[3] = 0;
      hle_call_guest(ctx, pressed ? 0x0005B768u : 0x0005B8D8u, hle_sys);
-@@ -4769,6 +5013,16 @@ static const uint8_t *nga_glyph_5x7(char ch) {
+@@ -4769,6 +5025,16 @@ static const uint8_t *nga_glyph_5x7(char ch) {
      }
  }
  
@@ -697,7 +804,7 @@ index 36abe12..e72bf3c 100644
  static void nga_draw_text(float x, float y, float scale, const char *s, Uint8 r, Uint8 g, Uint8 b) {
      for (int i = 0; s[i]; i++) {
          const uint8_t *rows = nga_glyph_5x7(s[i]);
-@@ -4783,6 +5037,8 @@ static void nga_draw_text(float x, float y, float scale, const char *s, Uint8 r,
+@@ -4783,6 +5049,8 @@ static void nga_draw_text(float x, float y, float scale, const char *s, Uint8 r,
      }
  }
  
@@ -706,7 +813,7 @@ index 36abe12..e72bf3c 100644
  static int nga_menu_row_count(void) {
      if (nga_menu_tab == 0) return 11;
      if (nga_menu_tab == 1) return 6;
-@@ -4822,14 +5078,15 @@ static void nga_draw_overlay(void) {
+@@ -4822,14 +5090,15 @@ static void nga_draw_overlay(void) {
      gles_ui_rect(px - s, py - s, pw + 2 * s, ph + 2 * s, 95, 165, 255, 255);
      gles_ui_rect(px, py, pw, ph, 20, 26, 38, 240);
  
@@ -724,7 +831,7 @@ index 36abe12..e72bf3c 100644
      if (nga_menu_cursor == 0) {
          gles_ui_rect(px + 6 * s, ty - 2 * s, pw - 12 * s, 18 * s, 55, 105, 185, 150);
      }
-@@ -4839,14 +5096,17 @@ static void nga_draw_overlay(void) {
+@@ -4839,14 +5108,17 @@ static void nga_draw_overlay(void) {
          int act = (nga_menu_tab == t);
          gles_ui_rect(tx, ty, tw, 14 * s,
              act ? 55 : 30, act ? 110 : 38, act ? 195 : 54, act ? 245 : 220);
@@ -744,7 +851,7 @@ index 36abe12..e72bf3c 100644
      int n_items = 0;
      if (nga_menu_tab == 0) {
          static const char *mode_names[3] = { "MODERN", "ORIGINAL", "CUSTOM" };
-@@ -4858,7 +5118,12 @@ static void nga_draw_overlay(void) {
+@@ -4858,7 +5130,12 @@ static void nga_draw_overlay(void) {
          snprintf(lines[2], sizeof(lines[2]), "3D RES: %s", res_names[(gles_res_preset >= 0 && gles_res_preset <= 3) ? gles_res_preset : 3]);
          snprintf(lines[3], sizeof(lines[3]), "3D SMOOTH: %s", gles_persp_fix ? "MODERN" : "ORIGINAL");
          snprintf(lines[4], sizeof(lines[4]), "FILTER: %s", gles_tex_linear ? "LINEAR" : "NEAREST");
@@ -757,7 +864,7 @@ index 36abe12..e72bf3c 100644
          snprintf(lines[6], sizeof(lines[6]), "KEEP CAM DIST: %s", nga_keep_cam_dist ? "ON" : "OFF");
          snprintf(lines[7], sizeof(lines[7]), "FPS: %s", fps_names[nga_fps_mode]);
          snprintf(lines[8], sizeof(lines[8]), "AUDIO: %s", nga_audio_muted ? "MUTED" : "ON");
-@@ -4911,10 +5176,14 @@ static void nga_draw_overlay(void) {
+@@ -4911,10 +5188,14 @@ static void nga_draw_overlay(void) {
              if (nga_menu_rebind_idx == i) {
                  snprintf(lines[i], sizeof(lines[i]), "%s: PRESS KEY OR BTN...", act_names[i]);
              } else {
@@ -772,7 +879,7 @@ index 36abe12..e72bf3c 100644
              }
          }
          snprintf(lines[6], sizeof(lines[6]), "RESET DEFAULTS");
-@@ -4923,6 +5192,7 @@ static void nga_draw_overlay(void) {
+@@ -4923,6 +5204,7 @@ static void nga_draw_overlay(void) {
  #endif
      }
  
@@ -780,7 +887,7 @@ index 36abe12..e72bf3c 100644
      float row_step = (n_items >= 10) ? 19.5f : ((nga_menu_tab == 2) ? 21.0f : 22.0f);
      nga_ui_row_count = n_items;
      nga_ui_row_h = 16.0f * s;
-@@ -4967,19 +5237,27 @@ static void nga_draw_overlay(void) {
+@@ -4967,19 +5249,27 @@ static void nga_draw_overlay(void) {
          } else {
              nga_draw_text(px + 22 * s, iy, s * (nga_menu_tab == 2 ? 0.88f : 0.92f), lines[i], cr, cg, cb);
          }
@@ -809,7 +916,7 @@ index 36abe12..e72bf3c 100644
  #else
          nga_draw_text(px + 10 * s, py + ph - 38 * s, s * 0.68f,
              nga_menu_rebind_idx >= 0 ? "PRESS ANY KEY OR GAMEPAD BTN (ESC:CANCEL)"
-@@ -4987,11 +5265,27 @@ static void nga_draw_overlay(void) {
+@@ -4987,11 +5277,27 @@ static void nga_draw_overlay(void) {
              255, 230, 120);
  #endif
      }
@@ -839,7 +946,22 @@ index 36abe12..e72bf3c 100644
  #else
      nga_draw_text(px + 10 * s, py + ph - 12 * s, s * 0.68f, "ARROWS:CHANGE  Q/E:TAB  TAB:CLOSE", 150, 175, 205);
  #endif
-@@ -5048,6 +5342,9 @@ static void nga_menu_adjust(Context *ctx, int dir) {
+@@ -5017,9 +5323,13 @@ static void nga_apply_gfx_mode(Context *ctx, int mode) {
+         gles_persp_fix = 1;
+         nga_apply_filter(1); /* LINEAR */
+         nga_keep_cam_dist = 1;
++#if defined(__vita__) && !defined(NGA_PROFILE)
++        nga_fps_mode = 0; /* Match the 30 FPS boot preset. */
++#else
+         nga_fps_mode = 3; /* VSYNC */
++#endif
+         nga_next_tick_ns = 0;
+-        if (gles_ready && nga_window) SDL_GL_SetSwapInterval(1);
++        if (gles_ready && nga_window) SDL_GL_SetSwapInterval(nga_fps_mode == 3);
+     } else if (nga_gfx_mode == 1) { /* ORIGINAL */
+         gles_enabled = 1;
+         nga_apply_resolution(ctx, 0); /* ORIGINAL (240X320) */
+@@ -5048,6 +5358,9 @@ static void nga_menu_adjust(Context *ctx, int dir) {
          case 3: if (is_custom) { gles_persp_fix = !gles_persp_fix; saved = 1; } break;
          case 4: if (is_custom) { nga_apply_filter(!gles_tex_linear); saved = 1; } break;
          case 5:
@@ -849,7 +971,7 @@ index 36abe12..e72bf3c 100644
              nga_fullscreen = !nga_fullscreen;
              if (nga_window) {
                  SDL_SetWindowFullscreen(nga_window, nga_fullscreen ? true : false);
-@@ -5830,6 +6127,7 @@ static void nga_handle_touch_event(Context *ctx, const SDL_Event *ev) {
+@@ -5830,6 +6143,7 @@ static void nga_handle_touch_event(Context *ctx, const SDL_Event *ev) {
  }
  
  static void nga_audio_pump(Context *ctx) {
@@ -857,7 +979,7 @@ index 36abe12..e72bf3c 100644
      if (!nga_audio_cb_obj || !nga_audio_pcm_addr || !hle_audio_buffer) return;
      if (nga_audio_pending_open) {
          nga_audio_pending_open = 0;
-@@ -5867,7 +6165,16 @@ static void nga_audio_pump(Context *ctx) {
+@@ -5867,7 +6181,16 @@ static void nga_audio_pump(Context *ctx) {
          if (nga_audio_muted) {
              memset(buf, 0, n);
          } else {
@@ -875,7 +997,7 @@ index 36abe12..e72bf3c 100644
          }
          if (nga_sdl_audio) SDL_PutAudioStreamData(nga_sdl_audio, buf, (int)n);
          if (dump_fp) { fwrite(buf, 1, n, dump_fp); fflush(dump_fp); }
-@@ -5876,6 +6183,7 @@ static void nga_audio_pump(Context *ctx) {
+@@ -5876,6 +6199,7 @@ static void nga_audio_pump(Context *ctx) {
  }
  
  static void nga_poll_events(Context *ctx) {
@@ -883,7 +1005,7 @@ index 36abe12..e72bf3c 100644
      if (nga_window_failed || !nga_window) return;
      SDL_Event ev;
      while (SDL_PollEvent(&ev)) {
-@@ -6017,7 +6325,6 @@ static void nga_poll_events(Context *ctx) {
+@@ -6017,7 +6341,6 @@ static void nga_poll_events(Context *ctx) {
                  }
              }
          } else if (ev.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
@@ -891,7 +1013,7 @@ index 36abe12..e72bf3c 100644
              const int dz = 12000;
              if (abs(ev.gaxis.value) > dz) nga_last_input_is_gamepad = 1;
  #ifdef __ANDROID__
-@@ -6237,6 +6544,32 @@ static void nga_draw_ctrl_picker(void) {
+@@ -6237,6 +6560,32 @@ static void nga_draw_ctrl_picker(void) {
  }
  #endif
  
@@ -924,7 +1046,7 @@ index 36abe12..e72bf3c 100644
  static void nga_present(Context *ctx) {
      if (!hle_framebuffer) return;
      /* Repair legacy settings.sav where both Jump (keys[5]) and Change Form (keys[6])
-@@ -6280,6 +6613,23 @@ static void nga_present(Context *ctx) {
+@@ -6280,6 +6629,23 @@ static void nga_present(Context *ctx) {
      nga_draw_touch_hud();
  #endif
  
@@ -948,7 +1070,7 @@ index 36abe12..e72bf3c 100644
      /* Optional automated GLES frame dump for verification (NGA_GLES_DUMP_FROM/SEQ). */
      const char *df = getenv("NGA_GLES_DUMP_FROM");
      if (df) {
-@@ -6304,6 +6654,7 @@ static void nga_present(Context *ctx) {
+@@ -6304,6 +6670,7 @@ static void nga_present(Context *ctx) {
          }
      }
      if (nga_ctrl_picker_open) {
@@ -956,7 +1078,7 @@ index 36abe12..e72bf3c 100644
          if (nga_sdl_audio) SDL_PauseAudioStreamDevice(nga_sdl_audio);
          uint64_t pause_t0 = nga_monotonic_ns();
          while (nga_ctrl_picker_open) {
-@@ -6362,12 +6713,31 @@ static void nga_present(Context *ctx) {
+@@ -6362,12 +6729,31 @@ static void nga_present(Context *ctx) {
              SDL_Delay(16);
          }
          uint64_t paused = nga_monotonic_ns() - pause_t0;
@@ -988,7 +1110,7 @@ index 36abe12..e72bf3c 100644
          if (nga_sdl_audio) SDL_PauseAudioStreamDevice(nga_sdl_audio);
          uint64_t pause_t0 = nga_monotonic_ns();
          while (nga_menu_open) {
-@@ -6454,16 +6824,43 @@ static void nga_present(Context *ctx) {
+@@ -6454,16 +6840,43 @@ static void nga_present(Context *ctx) {
                  }
              }
              gles_composite_to_screen(ctx, nga_window, hle_framebuffer, nga_fb_w, nga_fb_h, 0);
@@ -1034,7 +1156,7 @@ index 36abe12..e72bf3c 100644
      {
          static int last_ww = 0, last_wh = 0;
          int cww = 0, cwh = 0;
-@@ -6478,21 +6875,25 @@ static void nga_present(Context *ctx) {
+@@ -6478,21 +6891,25 @@ static void nga_present(Context *ctx) {
          nga_pending_resize = 0;
          nga_sync_window_size();
      }
@@ -1064,7 +1186,7 @@ index 36abe12..e72bf3c 100644
                  hb_last = now_ns;
                  Harness *h = (Harness *)ctx->user;
                  nga_logf("heartbeat: fps=%.1f frames=%llu last_dt=%.4f heap=0x%X/0x%X hle=%d audio=%d",
-@@ -6503,6 +6904,7 @@ static void nga_present(Context *ctx) {
+@@ -6503,6 +6920,7 @@ static void nga_present(Context *ctx) {
              fps_frames = 0;
          }
      }
@@ -1072,7 +1194,7 @@ index 36abe12..e72bf3c 100644
      gles_frame_tris = 0;
      gles_sentinel_active = 0;
      gles_2d_sprite_count = 0;
-@@ -6560,7 +6962,7 @@ static void hle_vfunc_000D291C(Context *ctx) {
+@@ -6560,7 +6978,7 @@ static void hle_vfunc_000D291C(Context *ctx) {
   * Eliminates per-call getenv(), strcmp() chains, and L2-thrashing hash probes
   * for hot soft-float, integer division, math, memory, and guest code dispatch.
   * ========================================================================= */
@@ -1081,7 +1203,7 @@ index 36abe12..e72bf3c 100644
  #define NGA_FAST_CACHE_SIZE (1u << NGA_FAST_CACHE_BITS)
  #define NGA_FAST_CACHE_MASK (NGA_FAST_CACHE_SIZE - 1u)
  typedef struct {
-@@ -6575,7 +6977,7 @@ static void nga_fast_cache_flush(void) {
+@@ -6575,7 +6993,7 @@ static void nga_fast_cache_flush(void) {
  }
  
  static inline uint32_t nga_fast_cache_idx(uint32_t address) {
@@ -1090,7 +1212,7 @@ index 36abe12..e72bf3c 100644
  }
  
  static inline void nga_fast_cache_put(uint32_t address, Code code) {
-@@ -6864,7 +7266,7 @@ static void fast_imp_memcpy(Context *ctx) {
+@@ -6864,7 +7282,7 @@ static void fast_imp_memcpy(Context *ctx) {
          uint32_t doff = dst & (PAGE_SIZE - 1u), soff = src & (PAGE_SIZE - 1u);
          uint32_t chunk = PAGE_SIZE - (doff > soff ? doff : soff);
          if (chunk > count) chunk = count;
@@ -1099,7 +1221,7 @@ index 36abe12..e72bf3c 100644
          dst += chunk; src += chunk; count -= chunk;
      }
      import_return(ctx);
-@@ -6878,7 +7280,7 @@ static void fast_imp_memmove(Context *ctx) {
+@@ -6878,7 +7296,7 @@ static void fast_imp_memmove(Context *ctx) {
              uint32_t doff = dst & (PAGE_SIZE - 1u), soff = src & (PAGE_SIZE - 1u);
              uint32_t chunk = PAGE_SIZE - (doff > soff ? doff : soff);
              if (chunk > count) chunk = count;
@@ -1108,10 +1230,14 @@ index 36abe12..e72bf3c 100644
              dst += chunk; src += chunk; count -= chunk;
          }
      }
-@@ -6905,6 +7307,21 @@ static void fast_imp_floorf(Context *ctx) {
+@@ -6905,6 +7323,25 @@ static void fast_imp_floorf(Context *ctx) {
      a.u = ctx->r[0]; a.f = floorf(a.f); ctx->r[0] = a.u;
      import_return(ctx);
  }
++static void fast_imp_isdigit(Context *ctx) { bbv_libc_isdigit(ctx); import_return(ctx); }
++static void fast_imp_isspace(Context *ctx) { bbv_libc_isspace(ctx); import_return(ctx); }
++static void fast_imp_strcmp(Context *ctx) { bbv_libc_strcmp(ctx); import_return(ctx); }
++static void fast_imp_tolower(Context *ctx) { bbv_libc_tolower(ctx); import_return(ctx); }
 +static void fast_imp_strlen(Context *ctx) {
 +    uint32_t address = ctx->r[0];
 +    for (;;) {
@@ -1130,15 +1256,20 @@ index 36abe12..e72bf3c 100644
  static void fast_imp_tanf(Context *ctx) {
      union { float f; uint32_t u; } a;
      a.u = ctx->r[0]; a.f = tanf(a.f); ctx->r[0] = a.u;
-@@ -7120,6 +7537,7 @@ static void resolve_fast_import(ImportInfo *imp) {
+@@ -7119,7 +7556,12 @@ static void resolve_fast_import(ImportInfo *imp) {
+     } else if (!strcmp(dll, "libc")) {
          switch (ord) {
          case 72:  imp->fast_code = fast_imp_floorf; break;
++        case 185: imp->fast_code = fast_imp_isdigit; break;
++        case 191: imp->fast_code = fast_imp_isspace; break;
++        case 350: imp->fast_code = fast_imp_strcmp; break;
++        case 401: imp->fast_code = fast_imp_tolower; break;
          case 270: imp->fast_code = fast_imp_rand; break;
 +        case 361: imp->fast_code = fast_imp_strlen; break;
          case 397: imp->fast_code = fast_imp_tanf; break;
          case 402: imp->fast_code = fast_imp_toupper; break;
          default: break;
-@@ -7129,7 +7547,114 @@ static void resolve_fast_import(ImportInfo *imp) {
+@@ -7129,7 +7571,160 @@ static void resolve_fast_import(ImportInfo *imp) {
      }
  }
  
@@ -1211,7 +1342,53 @@ index 36abe12..e72bf3c 100644
 +BBV_VENEER(000CC51C,121,fast_imp_i2f)
 +BBV_VENEER(000CC544,126,fast_imp_frcmp)
 +BBV_VENEER(000CC65C,154,fast_imp_uidivmod)
++BBV_VENEER(000CC234,2,fast_imp_isdigit)
++BBV_VENEER(000CC244,4,fast_imp_isspace)
++BBV_VENEER(000CC2FC,27,fast_imp_tolower)
 +#undef BBV_VENEER
++/* Pair of pure material accessors in the checked 83AB0 loop. */
++int bbv_reserve_material(void) {
++    if (!bbv_direct_ready || (nga_pump_counter & 65535u)>65533u) return 0;
++    nga_pump_counter+=2;
++    BBV_DISPATCH(0x7ce10u);
++    BBV_DISPATCH(0x7dabcu);
++#ifdef NGA_PROFILE
++    extern unsigned bbv_material_pairs;
++    ++bbv_material_pairs;
++#endif
++    return 1;
++}
++#ifndef BBV_SCALAR_SCENE
++/* 9BC90 checks the index, then dispatches 9BC98. The latter returns
++ * immediately on equal state. Keep all changed values on the guest path. */
++static void bbv_set_state(Context *c) {
++    extern void f_0009BC90(Context *);
++    uint32_t key=c->r[1], sp=c->r[13]-16;
++    uint32_t base=c->r[0]+4u*key+0x3000u;
++    const uint8_t *p=mem_read_span(c,base+56u,4);
++    uint8_t *stack=mem_write_span(c,sp,16);
++    if (key>=22 || c->thumb || c->exit || c->r[15]!=0x9bc90u ||
++        c->r[14]==0x328f4u || c->budget<14 || c->depth>=RECOMP_DEPTH_LIMIT ||
++        !p || load32(p)!=c->r[2] || !stack || stack!=mem_read_span(c,sp,16) ||
++        (base+56u)-(sp-3u)<19u || (nga_pump_counter&65535u)==65535u) {
++        f_0009BC90(c);
++        return;
++    }
++    ++nga_pump_counter;
++    BBV_DISPATCH(0x9bc98u);
++    memcpy(stack,c->r+4,12);
++    store32(stack+12,c->r[14]);
++    c->r[0]=base;
++    c->budget-=14;
++    c->n=c->v=0; c->z=c->c=1;
++    c->thumb=c->r[14]&1u;
++    c->r[15]=c->r[14] & (c->thumb ? ~1u : ~3u);
++#ifdef NGA_PROFILE
++    extern unsigned bbv_state_hits;
++    ++bbv_state_hits;
++#endif
++}
++#endif
 +#ifdef BBV_COLLISION
 +/* The validated face path consumes nine CC51C int-to-float imports.
 + * Preserve dispatch samples and never cross the next input pump. */
@@ -1253,7 +1430,7 @@ index 36abe12..e72bf3c 100644
      Harness *harness = (Harness *)ctx->user;
      static int fast_inited = 0, perf_tr = 0, nr_tr = 0, ev_tr = 0, lookup_tr = 0;
      static int throw_tr = 0, loopimp_tr = 0;
-@@ -7145,6 +7670,9 @@ static Code host_lookup(Context *ctx, uint32_t address) {
+@@ -7145,6 +7740,9 @@ static Code host_lookup(Context *ctx, uint32_t address) {
      int fast_ok = !lookup_tr && !perf_tr && !nr_tr && !throw_tr && !loopimp_tr &&
                    harness->hle && !harness->trace_imports && !harness->stop_on_import;
  
@@ -1263,7 +1440,7 @@ index 36abe12..e72bf3c 100644
      if (UNLIKELY(ctx->r[14] == 0x000328F4u)) {
          /* Repurposed MI_MAIN_NGAGE (cmd=47) in Main Menu & Pause Menu -> open Port Settings overlay. */
          nga_menu_open = 1;
-@@ -7152,6 +7680,23 @@ static Code host_lookup(Context *ctx, uint32_t address) {
+@@ -7152,6 +7750,23 @@ static Code host_lookup(Context *ctx, uint32_t address) {
          return hle_ret_lr;
      }
      if (LIKELY(fast_ok)) {
@@ -1287,7 +1464,7 @@ index 36abe12..e72bf3c 100644
          uint32_t ci = nga_fast_cache_idx(address);
          NgaFastCacheEntry *ce = &nga_fast_cache[ci];
          if (LIKELY(ce->addr == address && ce->code != NULL)) {
-@@ -7198,8 +7743,7 @@ static Code host_lookup(Context *ctx, uint32_t address) {
+@@ -7198,8 +7813,7 @@ static Code host_lookup(Context *ctx, uint32_t address) {
              p_ticks++;
              if (p_ticks == 1) fprintf(stderr, "PERF tick=1\n");
              if ((p_ticks % 25) == 0) {
@@ -1297,7 +1474,7 @@ index 36abe12..e72bf3c 100644
                  if (p_t0) fprintf(stderr, "PERF tick=%u ms_per_25=%llu (%.1f fps) sim_ms=%.1f (%.2fx) nr_calls=%llu\n",
                      p_ticks, (unsigned long long)(now - p_t0), (now > p_t0) ? 25000.0 / (now - p_t0) : 0.0,
                      p_dt_sum * 1000.0, (now > p_t0) ? (p_dt_sum * 1000.0) / (double)(now - p_t0) : 0.0,
-@@ -7556,23 +8100,8 @@ static Code host_lookup(Context *ctx, uint32_t address) {
+@@ -7556,23 +8170,8 @@ static Code host_lookup(Context *ctx, uint32_t address) {
          }
          if (gles_persp_fix) return nga_smooth_camera_trampoline;
      }
@@ -1323,7 +1500,7 @@ index 36abe12..e72bf3c 100644
      if (aligned == 0x0009B680u && gles_ready && ctx->r[1] >= 0x10000000u && ctx->r[1] < 0x30000000u) {
          uint32_t vp = ctx->r[1];
          uint32_t focal = guest_read32(vp + 24u);
-@@ -7679,10 +8208,16 @@ static Code host_lookup(Context *ctx, uint32_t address) {
+@@ -7679,10 +8278,16 @@ static Code host_lookup(Context *ctx, uint32_t address) {
                         0ull, /* Uncapped */
              };
              uint64_t step_ns = nga_realtime_clock() ? step_ns_tbl[nga_fps_mode] : 0ull;
@@ -1341,7 +1518,17 @@ index 36abe12..e72bf3c 100644
                  now = nga_monotonic_ns();
                  if (now > nga_next_tick_ns + 100000000ull) nga_next_tick_ns = now;
                  nga_next_tick_ns += step_ns;
-@@ -7969,8 +8504,15 @@ static uint32_t number(const char *text) {
+@@ -7869,6 +8474,9 @@ static Code host_lookup(Context *ctx, uint32_t address) {
+             if (a == address) {
+                 Code c = entry_ht[idx].code;
+                 if (LIKELY(fast_ok) && !nga_is_hooked_addr(aligned)) {
++#if defined(BBV_DIRECT_IMPORTS) && !defined(BBV_SCALAR_SCENE)
++                    if (address==0x9bc90u) c=bbv_set_state;
++#endif
+                     nga_fast_cache_put(address, c);
+                 }
+                 return c;
+@@ -7969,8 +8577,15 @@ static uint32_t number(const char *text) {
  }
  
  static uint8_t *read_file(const char *path, size_t *size) {
@@ -1357,7 +1544,7 @@ index 36abe12..e72bf3c 100644
          fprintf(stderr, "could not open %s: %s\n", path, strerror(errno));
          exit(1);
      }
-@@ -7984,11 +8526,13 @@ static uint8_t *read_file(const char *path, size_t *size) {
+@@ -7984,11 +8599,13 @@ static uint8_t *read_file(const char *path, size_t *size) {
      fclose(file);
      *size = (size_t)length;
      return bytes;
@@ -1371,7 +1558,7 @@ index 36abe12..e72bf3c 100644
          fprintf(stderr, "could not open %s: %s\n", path, strerror(errno));
          exit(1);
      }
-@@ -8012,6 +8556,7 @@ static void load_image(Harness *harness, const char *dir) {
+@@ -8012,6 +8629,7 @@ static void load_image(Harness *harness, const char *dir) {
      snprintf(path, sizeof(path), "%s/image.txt", dir);
      FILE *meta = fopen(path, "r");
      if (!meta) {
@@ -1379,7 +1566,7 @@ index 36abe12..e72bf3c 100644
          fprintf(stderr, "could not open %s: %s\n", path, strerror(errno));
          exit(1);
      }
-@@ -8036,11 +8581,19 @@ static void load_image(Harness *harness, const char *dir) {
+@@ -8036,11 +8654,19 @@ static void load_image(Harness *harness, const char *dir) {
  
  static void load_nrenderer(Harness *harness) {
      nr_image = read_file("build/nrenderer-rebased.dll", &nr_image_size);
@@ -1400,7 +1587,7 @@ index 36abe12..e72bf3c 100644
      const char *int_path = SDL_GetAndroidInternalStoragePath();
      if (int_path && int_path[0]) {
          nga_chdir(int_path);
-@@ -8076,12 +8629,41 @@ int main(int argc, char **argv) {
+@@ -8076,12 +8702,41 @@ int main(int argc, char **argv) {
          nga_setenv_nooverwrite("NGA_FIXED_TIME", "1");
      }
  #endif
@@ -1443,7 +1630,7 @@ index 36abe12..e72bf3c 100644
      harness.trace_imports = 1;
      harness.stop_on_import = 1;
      if (argc <= 1) {
-@@ -8124,6 +8706,11 @@ int main(int argc, char **argv) {
+@@ -8124,6 +8779,11 @@ int main(int argc, char **argv) {
         so the file maps at base - 0x9C (header bytes land in an unused page
         below; code and pools land exactly where lifted code expects). */
      map_region(0x11000000u - 0x9Cu, nr_image, nr_image_size);

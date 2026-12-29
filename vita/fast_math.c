@@ -69,7 +69,10 @@ ENTRY(000BE154,55)
 #include "vertex_path.h"
 /* Already transformed this vertex for the current draw. Reuse the clip
  * mask, preserving both aggregate masks and the original comparison. */
-ENTRY(000D30FC,19)
+extern void __real_f_000D30FC(Context *);
+static inline void bbv_project_vertex(Context *c) {
+    if (UNLIKELY(c->r[15]!=0xd30fcu || c->thumb || c->budget<19))
+        return __real_f_000D30FC(c);
     const uint8_t *sp=mem_read_span(c,c->r[13],12);
     if (UNLIKELY(!sp)) return __real_f_000D30FC(c);
     const uint8_t *v=mem_read_span(c,load32(sp),20);
@@ -100,6 +103,66 @@ ENTRY(000D30FC,19)
     c->n=c->v=0; c->z=c->c=1;
     finish(c,c->r[14],19);
 }
+
+void __wrap_f_000D30FC(Context *c) { bbv_project_vertex(c); }
+
+#if defined(BBV_DIRECT_IMPORTS) && !defined(BBV_SCALAR_SCENE)
+/* A3790..A37F0. The three projections use the same stack and mesh.
+ * Preserve their order for duplicate indices and clipped triangles.
+ * Each projection can still enter the original D30FC. The caller handles
+ * an unexpected PC, an unwind or a budget stop at any continuation. */
+void bbv_project_triangle(Context *c) {
+    bbv_project_vertex(c);
+    for (unsigned i=1;i<=2;i++) {
+        uint32_t pc=0xa3794u+(i-1)*48u;
+        if (UNLIKELY(c->exit || c->thumb || c->r[15]!=pc || c->budget<252)) return;
+        uint32_t sp=c->r[13], base=c->r[4];
+        uint8_t *stack=mem_write_span(c,sp,26);
+        const uint8_t *id=mem_read_span(c,base+130,1);
+        if (!id || !stack || stack!=mem_read_span(c,sp,26)) return;
+        uint16_t index;
+        memcpy(&index,stack+20+2*i,2);
+        c->budget-=12;
+        c->r[3]=index | ((uint32_t)*id<<16);
+        c->r[2]=index;
+        c->r[0]=base;
+        c->r[1]=base+4;
+        c->r[14]=pc+48;
+        c->r[15]=0xd30fcu;
+        store32(stack+4,sp+32);
+        store32(stack+8,sp+28);
+        store32(stack,c->r[6+i]);
+        bbv_project_vertex(c);
+    }
+#ifdef NGA_PROFILE
+    extern unsigned bbv_triangle_batches;
+    ++bbv_triangle_batches;
+#endif
+}
+#endif
+
+#ifndef BBV_SCALAR_SCENE
+/* Expand a row-major affine matrix. The lifted inner block charges 16
+ * per element, so the complete guest cost is 2 + 3*(3 + 4*16). */
+ENTRY(00078808,203)
+    uint32_t dst=c->r[0], src=c->r[1], scratch=c->r[13]-8;
+    const uint8_t *a=mem_read_span(c,src,48);
+    uint8_t *d=mem_write_span(c,dst,64), *s=mem_write_span(c,scratch,8);
+    if (!a || !d || !s || s!=mem_read_span(c,scratch,8) ||
+        scratch-dst<64 || dst-scratch<8 || scratch-src<48 || src-scratch<8 ||
+        (dst!=src && (dst-src<48 || src-dst<64))) return __real_f_00078808(c);
+    memcpy(s,c->r+4,8);
+    c->r[12]=load32(a+44);
+    if (d!=a) memcpy(d,a,48);
+    memset(d+48,0,12);
+    store32(d+60,0x3f800000u);
+    c->r[1]=0x3f800000u;
+    c->r[2]=4;
+    c->r[3]=dst+32;
+    c->n=c->v=0; c->z=c->c=1;
+    finish(c,c->r[14],203);
+}
+#endif
 
 /* 781AC -> 780B8. Compute all three rows before storing (in-place input
  * is legal). Preserve both ARM stack frames and the caller-visible LR. */

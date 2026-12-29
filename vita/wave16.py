@@ -46,6 +46,20 @@ def triangle(block):
 '''+block+'''    }
 '''
 
+def project_batch(block):
+    # One CALL synchronizes the complete register file. On early return
+    # RETURNED dispatches to the original continuation, including retries.
+    return block.replace('    CALL(f_000D30FC);', """#if defined(BBV_DIRECT_IMPORTS) && !defined(BBV_SCALAR_SCENE)
+    if (budget_>=744 && !ctx->thumb && !ctx->exit &&
+        ctx->depth<RECOMP_DEPTH_LIMIT) {
+        extern void bbv_project_triangle(Context *);
+        CALL(bbv_project_triangle);
+        RETURNED(0x000A37F4u);
+        goto L_000A37F4;
+    }
+#endif
+    CALL(f_000D30FC);""", 1)
+
 def collision(body):
     # The enclosing function hash also covers all continuation labels,
     # register spills, branches and budget charges.
@@ -102,6 +116,8 @@ extern int bbv_face_setup(Context *);
     elif src.name=='code027.c':
         text=replace(text,'    /* 000A3708 ','    /* 000A3790 ',
                      '8b84e9f0cbf5f0c2',triangle)
+        text=replace(text,'    /* 000A3790 ','L_000A37F4:',
+                     'f6ec8e3aa59f438b',project_batch)
         text='#include "recomp.h"\n#include "wave16.h"\n'+text
     else:
         raise ValueError(src)

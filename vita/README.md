@@ -82,6 +82,74 @@ bash vita/tools/test_vita_menu.sh
 bash vita/tools/test_vita_math.sh
 ```
 
+## 0.22 · Wave 2 scene and particle work
+
+Build the two packages in sequence. The same title ID (LKBB00001) lets
+the two builds replace one another and reuse the same save and settings.
+
+```sh
+bash vita/build_pair.sh
+# Optional, to put both builds in the Windows Downloads folder from WSL
+BBV_RELEASE_DIR=/mnt/c/Users/your-name/Downloads/BBV-Vita bash vita/build_pair.sh
+```
+
+The default pair directory is `build/vita/BBV-Vita/`. Older versions stay
+there. The script checks the profiler symbols in each ELF, the SFO and
+package contents. Only eboot.bin should differ. Single builds still use
+`bash vita/build.sh` or `PROFILE=1 bash vita/build.sh`.
+
+- Release starts at 30 FPS on a clean install and applies 30 FPS when
+  selecting either graphics preset. It has no CSV profiler or session log.
+  A saved custom FPS selection survives an update.
+- Profile records a CSV on L + R + SELECT. For comparison with 0.21, use
+  Custom, 960×544, 60 FPS, the same clock settings and save, and collect
+  the first pickup during a 600-frame capture on Skybean 2. Compare
+  `frame_us`, `arm_a36c0_us`, `lr29_2a0e4_us` and `hle_slow_us` with
+  `pickup_hits`. Check the new `triangle_batches`, `material_pairs` and
+  `state_hits` counts. Repeat on Touch 1. Check the first effect, clipped
+  geometry, scene transitions, the settings menu and audio on hardware.
+- To share an update that uses an existing local installation package,
+  run `python3 vita/tools/pack_pair.py build/vita/BBV-Vita/*0.22-Release.vpk bbv22.pyz`.
+  Run the resulting file with Python 3 in the repository root. It searches
+  beside itself and in the build directories, or accepts a source VPK as
+  its argument. It checks sizes and SHA-256 before reusing any resources.
+  Packages assembled from the 0.20 and 0.21 Profile builds matched all
+  17 entries of each 0.22 VitaSDK build. The updater creates BBV-Vita
+  beside itself and keeps existing packages with different contents intact.
+
+### What changed
+
+- The first pickup in the 0.21 recording took 45.161 ms on frame 156.
+  Its 2A0E4 group used 13.487 ms, including a short asset read (59 µs).
+  The entire 600-frame run averaged 35.42 FPS with a 28.549 ms median,
+  32.767 ms P95 and 23 frames over 33.33 ms. The 29F8C and 29F28 spikes
+  on other frames still need separate investigation.
+- Four common libc operations now share implementations between fast and
+  traced dispatch. The 6DA88 loop scans a bounded comment prefix directly
+  and keeps the last byte on the guest path. On the scripted Touch 1
+  pickup the slow imports under 2A0E4 dropped from 2,866 to 48. Guest
+  budget consumption stayed at 406,267. Hypno 2 also retained its
+  original 412,587 cost. No particle file was changed.
+- A36C0 averaged 4.288 ms in the 0.21 capture. The three projections
+  share one register synchronization at A3790. Each still uses the same
+  clip, worker and fallback logic. A native 78808 expands 3×4 transforms.
+  83AB0 checks two live virtual accessors and 9BC90 skips redundant state
+  updates. Both shortcuts defer to dispatch across input pump boundaries.
+  BBV_SCENE=0 disables these scene shortcuts and the comment scan.
+- The host replay used the same save and 360 scripted ticks on each of
+  20 level starts. Guest budgets, triangle counts, heap use and saves
+  matched 0.21. In two ABBA runs per level on the CPU-only host, median
+  main thread time went from 3.846 to 2.730 ms on Touch 1 and from 2.383
+  to 2.321 ms on Skybean 2. Run-to-run noise was large. Skybean 2 mean
+  time was essentially unchanged. The host uses a triangle counter in
+  place of the device renderer. These times cannot predict Vita FPS.
+
+Run `bash vita/tools/test_vita_math.sh` to compare 10,000 projection groups
+and 16,000 matrix expansions, including aliased data and short budgets.
+Run `python3 vita/tools/test_vita_profile.py` to check counter reset and CSV
+export. Revert a path that changes the output or consistently increases
+frame time on the same device and route.
+
 ## 0.21 · Localized Port Settings and Wave 2 results
 
 Choose the language under Options → Language. Open Port Settings from the

@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory(dir=root/"tmp") as td:
         file=d/(name+'.c')
         file.write_text(pre+body.replace('void f_00020098(', 'void '+name+'('))
         run('cc',*flags,*extra,'-c',file,'-o',d/(name+'.o'))
-    wraps=['-Wl,--wrap=f_'+s for s in '000D2D28 000D2D84 000781AC 0007795C 000BE154 000D30FC 000CC4DC 000CC4F4 000CC4EC 000CC4FC 000CC50C'.split()]
+    wraps=['-Wl,--wrap=f_'+s for s in '00078808 000D2D28 000D2D84 000781AC 0007795C 000BE154 000D30FC 000CC4DC 000CC4F4 000CC4EC 000CC4FC 000CC50C'.split()]
     run('cc','-no-pie',*flags,'-DBBV_COLLISION','-DBBV_COLLISION_JOBS',
         'vita/tools/test_collision.c','vita/fast_math.c',d/'before.o',d/'after.o',
         *obj.glob('*.o'),*Path(str(obj)+'-nr').glob('*.o'),*wraps,'-lm','-o',d/'test')

@@ -103,6 +103,8 @@ int main(void) {
     for (int i=0;i<256;i++) BBV_DISPATCH(0x11056788);
     extern unsigned bbv_vertex_reuses, bbv_fast_tris;
     bbv_vertex_reuses=78; bbv_fast_tris=39;
+    extern unsigned bbv_state_hits,bbv_material_pairs,bbv_triangle_batches;
+    bbv_state_hits=7; bbv_material_pairs=8; bbv_triangle_batches=9;
     BBV_UPLOAD_BYTES(64); BBV_WORKER_US(20); BBV_AUDIO_MISSING(3);
     bbv_prof_delay(29); frame(); assert(access(NGA_ROOT "/profile-0001.csv",F_OK)!=0);
     bbv_prof_pause(); tick+=3000000; frame();
@@ -146,6 +148,8 @@ def main():
                     ("dot_calls",93),("mesh_sent",135),("mesh_uses",114),("ortho_calls",21)):
             assert a[0][k]==v and a[1][k]==0
         assert a[0]["vertex_reuses"]==78 and a[0]["fast_tris"]==39
+        for j,key in enumerate(("state_hits","material_pairs","triangle_batches"),7):
+            assert a[0][key]==j and a[1][key]==0
         assert a[0]["upload_bytes"]==64 and a[0]["audio_missing_samples"]==3 and a[0]["worker_sum_us"]==20
         assert a[0]["level"]=="skybean_level01.hgr" and hot[0x11012344]==1
         assert a[0]["sleep_elapsed_us"]==31 and a[0]["sleep_request_us"]==29 and a[1]["sleep_calls"]==0

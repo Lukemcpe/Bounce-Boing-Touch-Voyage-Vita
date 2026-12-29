@@ -39,12 +39,12 @@ direct_flags=()
 direct_ids=()
 if [[ ${BBV_DIRECT:-1} == 1 ]]; then
     direct_flags=(-DBBV_DIRECT_IMPORTS)
-    direct_ids=(000CC4CC 000CC51C 000CC544 000CC65C)
+    direct_ids=(000CC234 000CC244 000CC2FC 000CC4CC 000CC51C 000CC544 000CC65C)
 fi
 if [[ ${BBV_STREAM:-1} != 1 ]]; then
     direct_flags+=(-DBBV_NO_STREAM_REPLACE)
 fi
-if [[ ${BBV_SCENE:-1} != 1 ]]; then direct_flags+=(-DBBV_SCALAR_SCENE); fi
+if [[ ${BBV_SCENE:-1} != 1 ]]; then direct_flags+=(-DBBV_SCALAR_SCENE); else direct_ids+=(00078808); fi
 if [[ ${BBV_COLLISION:-1} == 1 ]]; then direct_flags+=(-DBBV_COLLISION); fi
 profile_flags=()
 profile_src=()
@@ -98,6 +98,7 @@ compile_image() {
                 fi ;;
                 code004.c) queue_private "$file" fade -O2; continue ;;
                 code008.c) queue_private "$file" menu_span -O2; continue ;;
+                code017.c|code022.c) queue_private "$file" scene_scan -O2; continue ;;
                 code012.c) queue_private "$file" locale_table -O3; continue ;;
                 code005.c) if [[ ${PROFILE:-0} == 1 || ${BBV_DIRECT:-1} == 1 ]]; then
                     queue_private "$file" probe_calls -O3; continue
@@ -175,9 +176,9 @@ arm-vita-eabi-size "$out/bounce.elf"
 arm-vita-eabi-strip --strip-debug "$out/bounce.elf"
 vita-elf-create "$out/bounce.elf" "$out/bounce.velf"
 vita-make-fself -c "$out/bounce.velf" "$out/eboot.bin"
-vita-mksfoex -s TITLE_ID=LKBB00001 -s APP_VER=00.21 "Bounce Boing Touch Voyage" "$out/param.sfo"
-vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.21.vpk"
-if [[ ${PROFILE:-0} == 1 ]]; then vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.21-Profile.vpk"; fi
+vita-mksfoex -s TITLE_ID=LKBB00001 -s APP_VER=00.22 "Bounce Boing Touch Voyage" "$out/param.sfo"
+vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.22.vpk"
+if [[ ${PROFILE:-0} == 1 ]]; then vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.22-Profile.vpk"; fi
 if [[ ${BBV_AFFINITY_TEST:-0} == 1 ]]; then vpk="${vpk%-Profile.vpk}-Affinity.vpk"; fi
 art=()
 art_dir="${VITA_ART_DIR:-vita/sce_sys}"
@@ -233,7 +234,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
         for path, dims in images.items():
             if struct.unpack(">IIBB", z.read(path)[16:26]) != (*dims, 8, 3):
                 raise SystemExit("Unexpected indexed PNG header: "+path)
-    if b"00.21" not in z.read("sce_sys/param.sfo"):
+    if b"00.22" not in z.read("sce_sys/param.sfo"):
         raise SystemExit("Unexpected version")
     if z.testzip() or {p.filename for p in z.infolist() if not p.is_dir()} != expected:
         raise SystemExit("Unexpected VPK contents")
