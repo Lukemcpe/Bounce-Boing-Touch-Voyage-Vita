@@ -45,7 +45,7 @@ def resources(app, out, keep):
             continue
         print('Ресурсы проверены', path)
         return data
-    raise SystemExit('Нужен совместимый VPK с Touch (0.20, 0.21 или 0.22). '
+    raise SystemExit('Нужен совместимый VPK с Touch (0.20–0.23). '
                      'Положи его рядом с обновлением или укажи путь после имени .pyz.')
 
 

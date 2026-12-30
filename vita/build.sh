@@ -46,6 +46,7 @@ if [[ ${BBV_STREAM:-1} != 1 ]]; then
 fi
 if [[ ${BBV_SCENE:-1} != 1 ]]; then direct_flags+=(-DBBV_SCALAR_SCENE); else direct_ids+=(00078808); fi
 if [[ ${BBV_COLLISION:-1} == 1 ]]; then direct_flags+=(-DBBV_COLLISION); fi
+if [[ ${BBV_MATH24:-1} == 1 ]]; then direct_flags+=(-DBBV_MATH24); fi
 profile_flags=()
 profile_src=()
 if [[ ${BBV_AFFINITY_TEST:-0} == 1 && ${PROFILE:-0} != 1 ]]; then
@@ -75,10 +76,11 @@ queue_private() {
     stem=$(basename "$src" .c)
     obj="$private/$stem.o"
     objects+=("$obj")
-    local header=$tool
+    local header=$tool extra=()
+    if [[ $tool == math24 ]]; then extra+=(vita/wave16.py); fi
     if [[ $tool == probe_calls ]]; then header=profile; fi
     if [[ $tool == locale_table ]]; then header=ru; fi
-    if private_fresh "$obj" "$src" "$game"/{recomp,functions}.h vita/build.sh "vita/$tool.py" "vita/$header.h"; then
+    if private_fresh "$obj" "$src" "$game"/{recomp,functions}.h vita/build.sh "vita/$tool.py" "vita/$header.h" "${extra[@]}"; then
         return
     fi
     private_jobs+=("$src" "$tool" "$opt")
@@ -96,6 +98,10 @@ compile_image() {
                 code027.c) if [[ ${BBV_TRI:-1} == 1 && ${BBV_REUSE:-0} != 1 ]]; then
                     queue_private "$file" wave16 -O2; continue
                 fi ;;
+                code007.c|code018.c|code019.c|code020.c|code026.c)
+                    if [[ ${BBV_MATH24:-1} == 1 ]]; then
+                        queue_private "$file" math24 -O3; continue
+                    fi ;;
                 code004.c) queue_private "$file" fade -O2; continue ;;
                 code008.c) queue_private "$file" menu_span -O2; continue ;;
                 code017.c|code022.c) queue_private "$file" scene_scan -O2; continue ;;
@@ -177,9 +183,9 @@ arm-vita-eabi-size "$out/bounce.elf"
 arm-vita-eabi-strip --strip-debug "$out/bounce.elf"
 vita-elf-create "$out/bounce.elf" "$out/bounce.velf"
 vita-make-fself -c "$out/bounce.velf" "$out/eboot.bin"
-vita-mksfoex -s TITLE_ID=LKBB00001 -s APP_VER=00.23 "Bounce Boing Touch Voyage" "$out/param.sfo"
-vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.23.vpk"
-if [[ ${PROFILE:-0} == 1 ]]; then vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.23-Profile.vpk"; fi
+vita-mksfoex -s TITLE_ID=LKBB00001 -s APP_VER=00.24 "Bounce Boing Touch Voyage" "$out/param.sfo"
+vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.24.vpk"
+if [[ ${PROFILE:-0} == 1 ]]; then vpk="$out/Bounce-Boing-Touch-Voyage-Vita-0.24-Profile.vpk"; fi
 if [[ ${BBV_AFFINITY_TEST:-0} == 1 ]]; then vpk="${vpk%-Profile.vpk}-Affinity.vpk"; fi
 art=()
 art_dir="${VITA_ART_DIR:-vita/sce_sys}"
@@ -235,7 +241,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
         for path, dims in images.items():
             if struct.unpack(">IIBB", z.read(path)[16:26]) != (*dims, 8, 3):
                 raise SystemExit("Unexpected indexed PNG header: "+path)
-    if b"00.23" not in z.read("sce_sys/param.sfo"):
+    if b"00.24" not in z.read("sce_sys/param.sfo"):
         raise SystemExit("Unexpected version")
     if z.testzip() or {p.filename for p in z.infolist() if not p.is_dir()} != expected:
         raise SystemExit("Unexpected VPK contents")

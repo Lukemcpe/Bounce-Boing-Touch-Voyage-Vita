@@ -82,6 +82,24 @@ bash vita/tools/test_vita_menu.sh
 bash vita/tools/test_vita_math.sh
 ```
 
+## 0.24 · Wave 2 scene math
+
+The Vita build now specializes three matrix routines, inlines arithmetic
+in ten hot functions and accelerates three collision getters. Set
+`BBV_MATH24=0` for the previous path. Run `bash vita/build_pair.sh` to
+build Release and Profile. Release retains the 30 FPS default.
+
+On Profile, select Custom 960×544 at 60 FPS and press L + R + SELECT
+on Skybean 2. After 32 warm-up frames, math_trial alternates 1,2,2,1.
+Both paths keep 0.23 draw reuse enabled. Run
+`python3 vita/tools/analyze_vita_profile.py profile-0001.csv` to compare
+matched frames. Gap fields identify the surrounding phases and first
+and last observed dispatches. Direct calls can remain invisible.
+
+Host checks covered 30,000 matrix cases, 12,288 getter cases and 360
+ticks on each of 20 level starts. Budgets, triangle counts, heap use
+and saves matched the 0.22 host baseline. Vita timing remains unverified.
+
 ## 0.23 · Wave 2 consecutive textured triangles
 
 The Vita renderer now reuses the setup of the previous textured triangle

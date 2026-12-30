@@ -3,7 +3,7 @@
 from pathlib import Path
 import subprocess
 import tempfile
-from analyze_vita_profile import read_capture, scheduler, sweep_pairs, report_sweep, draw_pairs, report_draw
+from analyze_vita_profile import read_capture, scheduler, sweep_pairs, report_sweep, draw_pairs, report_draw, report_math
 import contextlib
 import io
 
@@ -106,6 +106,7 @@ int main(void) {
     extern unsigned bbv_state_hits,bbv_material_pairs,bbv_triangle_batches;
     bbv_state_hits=7; bbv_material_pairs=8; bbv_triangle_batches=9;
     BBV_UPLOAD_BYTES(64); BBV_WORKER_US(20); BBV_AUDIO_MISSING(3);
+    BBV_DISPATCH(0x1234); BBV_DISPATCH(0x5678);
     bbv_prof_delay(29); frame(); assert(access(NGA_ROOT "/profile-0001.csv",F_OK)!=0);
     bbv_prof_pause(); tick+=3000000; frame();
     bbv_prof_request(); tick+=100; frame(); assert(!bbv_prof_active);
@@ -146,6 +147,7 @@ def main():
         assert a[0]["geometry_us"]==60 and a[0]["texture_us"]==30 and a[0]["guest_other_us"]==40
         assert a[0]["collision_us"]==a[0]["lr29_29f8c_us"]==10
         assert a[0]["collision_peak_us"]==6 and a[0]["collision_calls"]==2
+        assert a[0]["gap_count"]==2 and a[0]["gap_first"]==0x1234 and a[0]["gap_last"]==0x5678
         assert a[0]["other_gap_us"]==31 and a[0]["other_from"]==0x11056788
         assert a[0]["other_to"]==0 and a[1]["other_gap_us"]==100
         for j,k in enumerate(("sweep_total","sweep_skipped","sweep_queued","sweep_worker","faces_native")):
@@ -211,6 +213,25 @@ def main():
         with contextlib.redirect_stdout(out):
             report_draw(example)
         assert "278 matched pairs" in out.getvalue() and "-0.150 ms" in out.getvalue()
+        math=d/"math24"
+        math.mkdir()
+        subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror","-DNGA_PROFILE","-DBBV_MATH24",
+                        "-I",str(d),"-I",str(ROOT/"vita"),str(ROOT/"vita/profile.c"),
+                        str(d/"test.c"),"-o",str(math/"test")],check=True)
+        subprocess.run([str(math/"test")],cwd=math,check=True)
+        raw,_=read_capture(math/"ux0:data/bounce/profile-0002.csv")
+        assert [r["math_trial"] for r in raw]==[0]*32+[1,2,2,1]*142
+        assert not any(r["draw_trial"] for r in raw)
+        demo=[dict(r,fast_tris=60,tris=64,flux_valid=1,shader_compiles=0,
+                   lr29_29f3c_us=2000-140*(r["math_trial"]==2)) for r in raw]
+        assert len(draw_pairs(demo,"math_trial"))==284
+        demo[32]["sweep_total"]=80
+        demo[38]["draw_trial"]=1
+        assert len(draw_pairs(demo,"math_trial"))==280
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            report_math(demo)
+        assert "-0.140 ms" in out.getvalue()
         print("PASS: exact exclusive times, nested scopes, pause exclusion, dispatch, audio, manual and automatic export")
 if __name__=="__main__":
     main()

@@ -176,15 +176,15 @@ def report_sweep(rows):
               f"worker faster in {sum(x<0 for x in delta)}/{len(pairs)} pairs")
 
 
-def draw_pairs(rows):
+def draw_pairs(rows, trial='draw_trial'):
     """Require complete ABBA blocks after warm-up and comparable workloads."""
-    by_tick={r["capture_tick"]:r for r in rows if r.get("draw_trial") in (1,2)}
+    by_tick={r["capture_tick"]:r for r in rows if r.get(trial) in (1,2)}
     pairs=[]
     for tick in sorted(by_tick):
         if tick<=32 or (tick-1)%4:
             continue
         block=[by_tick.get(tick+i) for i in range(4)]
-        if None in block or [r["draw_trial"] for r in block]!=[1,2,2,1]:
+        if None in block or [r[trial] for r in block]!=[1,2,2,1]:
             continue
         if any(len({r[k] for r in block})!=1 for k in
                ("level","scene","gameplay","fps_mode","width","height","workers")):
@@ -197,6 +197,13 @@ def draw_pairs(rows):
         if any(max(v)-min(v)>max(1,.1*max(v)) for v in
                ([r[k] for r in block] for k in ("tris","fast_tris","draw_calls"))):
             continue
+        if trial=="math_trial":
+            if any(r.get("sweep_trial") or r.get("draw_trial") or
+                   r.get("affinity_trial") for r in block):
+                continue
+            if any(max(v)-min(v)>max(2,.1*max(v)) for v in
+                   ([r[k] for r in block] for k in ("collision_calls","sweep_total"))):
+                continue
         pairs.extend(((block[0],block[1]),(block[3],block[2])))
     return pairs
 
@@ -222,6 +229,34 @@ def report_draw(rows):
               f"paired B-A {med(delta):+.3f} ms, B faster {sum(d<0 for d in delta)}/{len(delta)}")
     if len(pairs)<50 or not hits:
         print("    Insufficient comparable work for a conclusion")
+
+
+def report_math(rows):
+    if not any(r.get("math_trial") for r in rows):
+        return
+    pairs=draw_pairs(rows,"math_trial")
+    print(f"  Vita scene math ABBA after warm-up: {len(pairs)} matched pairs")
+    if not pairs:
+        return
+    for key in ("matrix3_calls","rows3_calls","rows4_calls","scene_gets"):
+        print(f"    {key} B/frame {statistics.mean(b[key] for _,b in pairs):.1f}")
+    group=[p+"_us" for p in PROBES if p.startswith(("arm_29d5c","in29_","lr29_"))]
+    measures=[("29D5C group",lambda r:sum(r[k] for k in group))]
+    measures.extend((key,lambda r,k=key:r[k]) for key in
+                    ("lr29_29f3c_us","lr29_29f8c_us","arm_9a1fc_us","guest_other_us","frame_us"))
+    for name,metric in measures:
+        x,y=([metric(pair[i])/1000 for pair in pairs] for i in (0,1))
+        delta=[b-a for a,b in zip(x,y)]
+        print(f"    {name} A/B mean {statistics.mean(x):.3f}/{statistics.mean(y):.3f} ms, "
+              f"P95 {percentile(x,.95):.3f}/{percentile(y,.95):.3f} ms, "
+              f"paired median B-A {statistics.median(delta):+.3f} ms, "
+              f"B faster {sum(d<0 for d in delta)}/{len(delta)}")
+    print("    All post-warm-up frames including spikes")
+    for trial in (1,2):
+        v=[r["frame_us"] for r in rows if r["math_trial"]==trial]
+        print(f"    {'AB'[trial-1]} over 33.33 ms: {sum(t>33333 for t in v)}/{len(v)}")
+    if len(pairs)<50:
+        print("    Too few matched pairs for a conclusion")
 
 
 def print_group(label, rows):
@@ -251,6 +286,11 @@ def print_group(label, rows):
             print(f"  guest_other interval #{r['frame']}: {r['other_gap_us']/1000:.3f} ms "
                   f"between samples 0x{r['other_from']:08X} and 0x{r['other_to']:08X} "
                   "(0 = phase boundary)")
+            if "gap_count" in r:
+                names=["frame/sample"]+PHASES+PROBES
+                print(f"    {names[r['gap_before']]} -> {names[r['gap_after']]}, "
+                      f"{r['gap_count']} dispatches, first/last "
+                      f"0x{r['gap_first']:08X}/0x{r['gap_last']:08X}")
     if "mesh_sent" in rows[0]:
         sent=sum(r["mesh_sent"] for r in rows)
         used=sum(r["mesh_uses"] for r in rows)
@@ -338,6 +378,7 @@ def main():
         for k, v in groups.items():
             name, game, scene, mode,w,h=k
             report_draw(v)
+            report_math(v)
             print_group(f"{name} {'gameplay' if game else 'other'} scene={scene} mode={mode} {w}x{h}",v)
         print("\nHot sampled dispatch targets (frequency only, direct calls invisible):")
         for pc, n in hot.most_common(25): print(f"  0x{pc:08X} {n}")
